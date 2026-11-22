@@ -20,17 +20,27 @@ export class UnauthorizedError extends Error {
   }
 }
 
+// 🚀 স্পিড ফিক্স: আগে এখানে `auth.getUser()` (Supabase Auth-এ নেটওয়ার্ক কল) ডাকা হতো,
+// আর middleware-এও একই কল — মানে প্রতিটা অ্যাকশনে দুইবার। এখন `getClaims()`:
+// asymmetric JWT signing key চালু থাকলে JWT-র সিগনেচার/মেয়াদ লোকালি যাচাই হয়,
+// নেটওয়ার্ক কল লাগে না। (symmetric সিক্রেটে থাকলে লাইব্রেরি নিজেই সার্ভারে যাচাই করে —
+// আগের মতোই নিরাপদ।)
+//
+// ⚖️ ট্রেড-অফ: লোকাল যাচাইয়ে টোকেন মেয়াদ (ডিফল্ট ১ ঘণ্টা) শেষ হওয়ার আগে সার্ভার-সাইডে
+// revoke/ban করা সেশন তাৎক্ষণিক বাতিল ধরা পড়ে না। একজন অ্যাডমিনের প্যানেলে এটা গ্রহণযোগ্য
+// (Supabase নিজেই সার্ভার-সাইড যাচাইয়ের জন্য getClaims সুপারিশ করে); আরও কড়া চাইলে
+// Supabase Dashboard-এ JWT expiry কমানো যায়।
+//
 // React cache(): একই রিকোয়েস্টে (পেজ + তার ভেতরের একাধিক অ্যাকশন) requireAdmin বহুবার কল হলেও
-// Supabase Auth-এ নেটওয়ার্ক কল হয় একবারই — আগে প্রতিবার আলাদা কল যেত, যা পেজ ধীর করত।
+// যাচাই একবারই চলে।
 export const requireAdmin = cache(async (): Promise<{ email: string }> => {
   const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { data, error } = await supabase.auth.getClaims();
+  const email = data?.claims?.email;
 
-  if (!user || !user.email || user.email !== process.env.ADMIN_EMAIL) {
+  if (error || !email || email !== process.env.ADMIN_EMAIL) {
     throw new UnauthorizedError();
   }
 
-  return { email: user.email };
+  return { email };
 });

@@ -3,35 +3,31 @@
 // ফাইলের পাথ: components/admin/CatalogSyncBanner.tsx
 // অ্যাডমিনে সেভ করলে লাইভ সাইট আর সাথে সাথে বদলায় না — "পেন্ডিং পরিবর্তন: N" দেখায় আর
 // "এখনই প্রকাশ করুন (ক্যাশ পার্জসহ)" বাটন দেয়। লাইভে পাঠানো ব্যর্থ হলে সতর্কবার্তা দেখায়।
-// পেন্ডিং ০ ও সব ঠিক থাকলে কিছুই দেখায় না। কখন স্ট্যাটাস পড়ে: পেজ খুললে, পেজ বদলালে, ট্যাবে ফিরলে,
+// পেন্ডিং ০ ও সব ঠিক থাকলে কিছুই দেখায় না। কখন স্ট্যাটাস পড়ে: পেজ খুললে, ট্যাবে ফিরলে,
 // এবং সেভের পর notifyCatalogSyncCheck() ডাকলে — কোনো টাইমার/পোলিং নেই।
 
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { usePathname } from 'next/navigation';
-import { getCatalogSyncStatus, publishCatalog, type CatalogSyncStatus } from '@/app/actions/catalogSync';
+import { useCallback, useEffect, useState } from 'react';
+import useSWR from 'swr';
+import { publishCatalog, type CatalogSyncStatus } from '@/app/actions/catalogSync';
+import { API, adminFetch } from '@/lib/adminApi';
 import { CATALOG_SYNC_CHECK_EVENT } from '@/lib/catalogSyncEvent';
 
+// 🚀 আগে প্রতিটা পেজ-বদলে একটা Server Action চলত (লাইনে দাঁড়িয়ে — আপনার ক্লিকের নেভিগেশনও আটকে দিত)।
+// এখন লেআউট একবারই মাউন্ট হয় আর এই চেক শুধু: প্রথম লোড, সেভের ইভেন্ট, ট্যাবে ফিরলে — পেজ বদলালে না।
+// (GET রুট + SWR: সমান্তরালে, কোনো অ্যাকশনের পেছনে আটকায় না।)
 export default function CatalogSyncBanner() {
-  const pathname = usePathname();
-  const [status, setStatus] = useState<CatalogSyncStatus | null>(null);
+  const { data: swrStatus, mutate } = useSWR<CatalogSyncStatus>(API.catalogSync, adminFetch, {
+    shouldRetryOnError: false,
+  });
+  // "প্রকাশ করুন" বোতামের ফলাফল সাথে সাথে দেখাতে স্থানীয় মান; নইলে SWR-এর মান
+  const [override, setOverride] = useState<CatalogSyncStatus | null>(null);
+  const status = override ?? swrStatus ?? null;
   const [retrying, setRetrying] = useState(false);
-  const busyRef = useRef(false);
 
-  const check = useCallback(async () => {
-    if (busyRef.current) return;
-    busyRef.current = true;
-    try {
-      setStatus(await getCatalogSyncStatus());
-    } catch {
-      // নীরবে উপেক্ষা — ব্যানার শুধু একটা সহায়ক সংকেত
-    } finally {
-      busyRef.current = false;
-    }
-  }, []);
-
-  useEffect(() => {
-    check();
-  }, [check, pathname]);
+  const check = useCallback(() => {
+    setOverride(null);
+    void mutate();
+  }, [mutate]);
 
   useEffect(() => {
     // সেভ শেষ হওয়ার সাথে সাথে রেজাল্ট DB-তে লেখা হয়ে যায় (action-এর ভেতরেই await করা), তাই সরাসরি পড়া যায়
@@ -49,7 +45,7 @@ export default function CatalogSyncBanner() {
   async function handlePublish() {
     setRetrying(true);
     try {
-      setStatus(await publishCatalog());
+      setOverride(await publishCatalog());
     } catch {
       // ব্যর্থ হলে আগের সতর্কবার্তাই থাকবে
     } finally {

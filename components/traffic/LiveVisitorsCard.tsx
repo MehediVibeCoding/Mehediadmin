@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getLiveVisitors } from '@/app/actions/traffic';
+import { API, adminFetch } from '@/lib/adminApi';
 import type { LiveData } from '@/lib/analytics/types';
 import { flagEmoji } from '@/lib/analytics/derive';
 
@@ -14,7 +14,7 @@ export default function LiveVisitorsCard() {
 
   const load = useCallback(async () => {
     try {
-      setLive(await getLiveVisitors());
+      setLive(await adminFetch<LiveData>(API.liveVisitors));
     } catch {
       setLive({ ok: false, error: 'লাইভ ডাটা আনা যায়নি', last30: 0, last5: 0, countries: [], pages: [] });
     }

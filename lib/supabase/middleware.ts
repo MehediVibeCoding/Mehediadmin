@@ -1,12 +1,18 @@
-import { createServerClient, type CookieOptions } from '@supabase/ssr';
+import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
-
-type CookieToSet = { name: string; value: string; options: CookieOptions };
 
 // ⚠️ এটাই legacy admin.html-এর ADMIN_EMAIL client-side-exposure সমস্যার
 // প্রকৃত সমাধান — এই check সার্ভারে হয়, request browser-এ পৌঁছানোর আগেই।
 // ADMIN_EMAIL env var-এ কোনো NEXT_PUBLIC_ prefix নেই — browser কখনো এই
 // মান দেখবে না।
+//
+// 🚀 স্পিড ফিক্স: আগে প্রতিটা রিকোয়েস্টে `auth.getUser()` ডাকা হতো — অর্থাৎ
+// প্রতিবার Supabase Auth সার্ভারে একটা নেটওয়ার্ক কল (পেজ, RSC prefetch, Server
+// Action — সবকিছুতে)। এখন `getClaims()`: প্রজেক্টে asymmetric JWT signing key
+// চালু থাকলে JWT-র সিগনেচার ও মেয়াদ লোকালি (WebCrypto) যাচাই হয়, কোনো নেটওয়ার্ক
+// কল ছাড়াই; টোকেন মেয়াদ শেষের কাছাকাছি হলে নিজে থেকে রিফ্রেশও করে (setAll চলে)।
+// symmetric (পুরনো) সিক্রেটে থাকলে আগের মতোই সার্ভারে যাচাই — তাই এটা কখনো
+// আগের চেয়ে ধীর বা কম নিরাপদ নয়।
 export async function updateSession(request: NextRequest) {
   let supabaseResponse = NextResponse.next({ request });
 
@@ -18,25 +24,24 @@ export async function updateSession(request: NextRequest) {
         getAll() {
           return request.cookies.getAll();
         },
-        setAll(cookiesToSet: CookieToSet[]) {
-          cookiesToSet.forEach(({ name, value }) =>
-            request.cookies.set(name, value)
-          );
+        setAll(cookiesToSet, headers) {
+          cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
           supabaseResponse = NextResponse.next({ request });
           cookiesToSet.forEach(({ name, value, options }) =>
             supabaseResponse.cookies.set(name, value, options)
           );
+          // সেশন কুকি বসানো রেসপন্স যেন CDN/ব্রাউজারে ক্যাশ না হয় (লাইব্রেরির নির্দেশিত হেডার)
+          Object.entries(headers ?? {}).forEach(([key, value]) => supabaseResponse.headers.set(key, value));
         },
       },
     }
   );
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const { data } = await supabase.auth.getClaims();
+  const email = data?.claims?.email;
 
   const isLoginPage = request.nextUrl.pathname.startsWith('/login');
-  const isAdmin = !!user && user.email === process.env.ADMIN_EMAIL;
+  const isAdmin = !!email && email === process.env.ADMIN_EMAIL;
 
   if (!isAdmin && !isLoginPage) {
     const url = request.nextUrl.clone();

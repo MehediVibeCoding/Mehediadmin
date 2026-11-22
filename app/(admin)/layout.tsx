@@ -3,10 +3,12 @@ import TopProgressBar from '@/components/admin/TopProgressBar';
 import { ToastProvider } from '@/components/admin/Toast';
 import { OrdersRealtimeProvider } from '@/components/admin/OrdersRealtimeProvider';
 import CatalogSyncBanner from '@/components/admin/CatalogSyncBanner';
+import AdminSwrConfig from '@/components/admin/AdminSwrConfig';
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
   return (
     <ToastProvider>
+      <AdminSwrConfig>
       <OrdersRealtimeProvider>
         <TopProgressBar />
         <div className="relative flex min-h-screen w-full flex-col md:flex-row">
@@ -24,6 +26,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
           </main>
         </div>
       </OrdersRealtimeProvider>
+      </AdminSwrConfig>
     </ToastProvider>
   );
 }

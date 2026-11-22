@@ -2,29 +2,26 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import type { Order, OrderStatus } from '@/types';
+import useSWR from 'swr';
+import type { OrderStatus } from '@/types';
+import { updateOrderStatus, bulkUpdateOrderStatus, type OrdersPageResult } from '@/app/actions/orders';
+import { API, adminFetch, adminPost } from '@/lib/adminApi';
 import {
-  listOrdersPage,
-  updateOrderStatus,
-  bulkUpdateOrderStatus,
-  type OrdersPageResult,
-} from '@/app/actions/orders';
-import { refreshAdminCaches } from '@/app/actions/cache';
-import { clearOrdersCache, getOrdersCache, getOrdersCacheEpoch, setOrdersCache } from '@/lib/clientOrdersCache';
+  ordersUrl,
+  preloadStatusTabs,
+  refreshPendingCount,
+  revalidateOrders,
+  type StatusFilter,
+} from '@/lib/ordersSwr';
 import { playChaChing } from '@/lib/sound';
 import { useToast } from '@/components/admin/Toast';
-import { useOrdersRealtime } from '@/components/admin/OrdersRealtimeProvider';
+import { OrdersSkeleton } from '@/components/admin/skeletons';
+import PageErrorBox from '@/components/common/PageErrorBox';
 import OrdersToolbar from '@/components/orders/OrdersToolbar';
 import OrdersTable from '@/components/orders/OrdersTable';
 import OrderDetailModal from '@/components/orders/OrderDetailModal';
 import Pagination, { PAGE_SIZE } from '@/components/common/Pagination';
 import type { DateRange } from '@/components/common/DateRangePicker';
-
-interface Props {
-  initialPage: OrdersPageResult;
-}
-
-type StatusFilter = 'all' | OrderStatus;
 
 // স্থানীয় সময়ের দিনের শুরু/শেষ → ISO (ডাটাবেজে created_at তুলনার জন্য)
 function rangeToIso(range: DateRange): { from: string; to: string } {
@@ -35,15 +32,21 @@ function rangeToIso(range: DateRange): { from: string; to: string } {
   return { from: start.toISOString(), to: end.toISOString() };
 }
 
-export default function OrdersPageClient({ initialPage }: Props) {
+const EMPTY: OrdersPageResult = {
+  rows: [],
+  total: 0,
+  grandTotal: 0,
+  statusCounts: { pending: 0, confirmed: 0, shipped: 0, delivered: 0, cancelled: 0, rejected: 0 },
+};
+
+// 🚀 পেজের শেল সাথে সাথে খোলে (সার্ভারে ডাটার জন্য আটকায় না); তালিকা আসে /api/admin/orders থেকে SWR দিয়ে:
+//  - একবার দেখা ফিল্টার/পেজে ফিরলে আগের তালিকা সাথে সাথে দেখায় আর পেছনে নতুনটা এনে বদলে দেয়
+//  - ফিল্টার বদলালে নতুন ডাটা না আসা পর্যন্ত পুরনো তালিকা (ঝাপসা) থাকে — স্কেলেটন নয়
+//  - সব স্ট্যাটাস-ট্যাব আগেভাগে টানা থাকে, তাই "Pending" ক্লিক প্রায় তাৎক্ষণিক
+//  - নতুন অর্ডার রিয়েলটাইম থেকে সরাসরি ক্যাশে বসে (OrdersRealtimeProvider → lib/ordersSwr.ts)
+export default function OrdersPageClient() {
   const router = useRouter();
   const searchParams = useSearchParams();
-
-  const [rows, setRows] = useState<Order[]>(initialPage.rows);
-  const [total, setTotal] = useState(initialPage.total);
-  const [grandTotal, setGrandTotal] = useState(initialPage.grandTotal);
-  const [statusCounts, setStatusCounts] = useState(initialPage.statusCounts);
-  const [loading, setLoading] = useState(false);
 
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -62,68 +65,42 @@ export default function OrdersPageClient({ initialPage }: Props) {
   const { showToast } = useToast();
   const showToastRef = useRef(showToast);
   showToastRef.current = showToast;
-  const { ordersVersion } = useOrdersRealtime();
 
-  // বর্তমান ফিল্টার/পেজ — কলব্যাক ও রিয়েলটাইমে সবসময় সর্বশেষ মান ব্যবহার করার জন্য
-  const paramsRef = useRef({ page, filterStatus, debouncedSearch, dateRange });
-  paramsRef.current = { page, filterStatus, debouncedSearch, dateRange };
+  const iso = dateRange ? rangeToIso(dateRange) : null;
+  const key = ordersUrl({
+    page,
+    status: filterStatus,
+    search: debouncedSearch,
+    from: iso?.from ?? null,
+    to: iso?.to ?? null,
+  });
 
-  // দেরিতে আসা পুরনো রেসপন্স যেন নতুনটাকে না ঢেকে দেয়
-  const reqIdRef = useRef(0);
+  const { data, error, isLoading, mutate } = useSWR<OrdersPageResult>(key, adminFetch);
 
-  // ব্রাউজারে মনে রাখা: একই ফিল্টার/পেজে ফিরলে ১৮০ সেকেন্ড পর্যন্ত আবার টানে না।
-  // force=true হলে (নিজের বদলের পর / রিফ্রেশ বোতাম) মনে-রাখা মান এড়িয়ে সরাসরি সার্ভারে যায়।
-  const load = useCallback(
-    async (
-      p: { page: number; filterStatus: StatusFilter; debouncedSearch: string; dateRange: DateRange | null },
-      force = false
-    ) => {
-      const id = ++reqIdRef.current;
-      const iso = p.dateRange ? rangeToIso(p.dateRange) : null;
-      const key = JSON.stringify([p.page, p.filterStatus, p.debouncedSearch, iso?.from ?? null, iso?.to ?? null]);
+  const { rows, total, grandTotal, statusCounts } = data ?? EMPTY;
+  // নতুন ফিল্টারের ডাটা আসার অপেক্ষায় থাকলে পুরনো তালিকা ঝাপসা দেখানো (keepPreviousData)
+  const loading = isLoading && !!data;
 
-      const applyResult = (res: OrdersPageResult) => {
-        setRows(res.rows);
-        setTotal(res.total);
-        setGrandTotal(res.grandTotal);
-        setStatusCounts(res.statusCounts);
-        // পেজ শেষ হয়ে গেলে (যেমন অর্ডার মুছে/বদলে) সর্বশেষ বৈধ পেজে নামানো
-        const maxPage = Math.max(1, Math.ceil(res.total / PAGE_SIZE));
-        if (p.page > maxPage) setPage(maxPage);
-      };
+  // পেজ শেষ হয়ে গেলে (যেমন অর্ডার মুছে/বদলে) সর্বশেষ বৈধ পেজে নামানো
+  useEffect(() => {
+    if (!data) return;
+    const maxPage = Math.max(1, Math.ceil(data.total / PAGE_SIZE));
+    if (page > maxPage) setPage(maxPage);
+  }, [data, page]);
 
-      if (!force) {
-        const hit = getOrdersCache<OrdersPageResult>(key);
-        if (hit) {
-          applyResult(hit);
-          setLoading(false);
-          return;
-        }
-      }
+  // প্রথম তালিকা আসার পর অন্য সব স্ট্যাটাস-ট্যাব নীরবে আগেভাগে টেনে রাখি
+  const preloadedRef = useRef(false);
+  useEffect(() => {
+    if (!data || preloadedRef.current) return;
+    preloadedRef.current = true;
+    const t = setTimeout(preloadStatusTabs, 300);
+    return () => clearTimeout(t);
+  }, [data]);
 
-      const startEpoch = getOrdersCacheEpoch();
-      setLoading(true);
-      try {
-        const res = await listOrdersPage({
-          page: p.page,
-          pageSize: PAGE_SIZE,
-          status: p.filterStatus,
-          search: p.debouncedSearch,
-          fromIso: iso?.from ?? null,
-          toIso: iso?.to ?? null,
-        });
-        // রিকোয়েস্ট চলাকালে ক্যাশ মুছে গেলে (নতুন অর্ডার এসে) এই মান জমা হয় না
-        setOrdersCache(key, res, startEpoch);
-        if (id !== reqIdRef.current) return;
-        applyResult(res);
-      } catch {
-        if (id === reqIdRef.current) showToastRef.current('❌ অর্ডার লোড ব্যর্থ হয়েছে');
-      } finally {
-        if (id === reqIdRef.current) setLoading(false);
-      }
-    },
-    []
-  );
+  // এরর শুধু একবার টোস্ট (প্রথম ডাটা থাকলে তালিকা যেমন আছে তেমনই থাকে)
+  useEffect(() => {
+    if (error && data) showToastRef.current('❌ অর্ডার লোড ব্যর্থ হয়েছে');
+  }, [error, data]);
 
   // Dashboard-এর "পেন্ডিং অর্ডার" quick-action শর্টকাট থেকে আসলে (?status=pending)
   // সেই স্ট্যাটাস ফিল্টার প্রি-সিলেক্ট করে দাও, তারপর URL পরিষ্কার করো
@@ -144,23 +121,6 @@ export default function OrdersPageClient({ initialPage }: Props) {
     }, 300);
     return () => clearTimeout(t);
   }, [search]);
-
-  // পেজ/ফিল্টার বদলালে সার্ভার থেকে নতুন পেজ। প্রথম মাউন্টে initialPage থাকায় স্কিপ।
-  const didMountRef = useRef(false);
-  useEffect(() => {
-    if (!didMountRef.current) {
-      didMountRef.current = true;
-      return;
-    }
-    load({ page, filterStatus, debouncedSearch, dateRange });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, filterStatus, debouncedSearch, dateRange]);
-
-  // realtime ইভেন্ট (OrdersRealtimeProvider) এলে বর্তমান ফিল্টারে নীরবে রিফ্রেশ
-  useEffect(() => {
-    if (ordersVersion === 0) return;
-    load(paramsRef.current);
-  }, [ordersVersion, load]);
 
   const viewingOrder = viewingId ? rows.find((o) => o.id === viewingId) || null : null;
 
@@ -262,12 +222,12 @@ export default function OrdersPageClient({ initialPage }: Props) {
   async function handleStatusChange(id: string, status: OrderStatus) {
     const res = await updateOrderStatus(id, status);
     if (res.status === 'ok') {
-      setRows((prev) => prev.map((o) => (o.id === id ? { ...o, status } : o)));
+      // ⚡ সাথে সাথে সারির স্ট্যাটাস বদলে দেখাই, তারপর পেছনে কাউন্ট/ফিল্টারের সাথে মিলিয়ে নিই
+      void mutate((cur) => cur && { ...cur, rows: cur.rows.map((o) => (o.id === id ? { ...o, status } : o)) }, { revalidate: false });
       if (status === 'confirmed') playChaChing();
       showToastRef.current('✅ স্ট্যাটাস আপডেট হয়েছে');
-      // কাউন্ট ও ফিল্টারের সাথে মিল রাখতে বর্তমান পেজ আবার আনি (মনে-রাখা ডাটা মুছে)
-      clearOrdersCache();
-      load(paramsRef.current, true);
+      revalidateOrders();
+      refreshPendingCount();
     } else {
       showToastRef.current('❌ ' + (res.message || 'স্ট্যাটাস আপডেট ব্যর্থ হয়েছে'));
     }
@@ -283,8 +243,8 @@ export default function OrdersPageClient({ initialPage }: Props) {
       showToastRef.current(`✅ ${res.changed}টি অর্ডার আপডেট হয়েছে`);
       setSelectedIds(new Set());
       setBulkPendingStatus(null);
-      clearOrdersCache();
-      load(paramsRef.current, true);
+      revalidateOrders();
+      refreshPendingCount();
     } else {
       showToastRef.current('❌ ' + (res.message || 'বাল্ক আপডেট ব্যর্থ হয়েছে'));
     }
@@ -298,10 +258,9 @@ export default function OrdersPageClient({ initialPage }: Props) {
   async function handleRefresh() {
     setRefreshing(true);
     try {
-      // রিফ্রেশ বোতাম মানেই সত্যিকারের নতুন ডাটা — সার্ভার ও ব্রাউজার দুই ক্যাশই আগে মুছি
-      await refreshAdminCaches('orders').catch(() => {});
-      clearOrdersCache();
-      await load(paramsRef.current, true);
+      // রিফ্রেশ বোতাম মানেই সত্যিকারের নতুন ডাটা — সার্ভারের ট্যাগ-ক্যাশ (ড্যাশবোর্ড ইত্যাদি) মুছে তালিকা আনি
+      await Promise.all([adminPost(API.revalidate, { scope: 'orders' }).catch(() => {}), mutate()]);
+      refreshPendingCount();
       showToastRef.current('🔄 রিফ্রেশ হয়েছে');
     } finally {
       setRefreshing(false);
@@ -335,6 +294,18 @@ export default function OrdersPageClient({ initialPage }: Props) {
     setPage(1);
   }
 
+  if (!data && error) {
+    return (
+      <PageErrorBox
+        title="অর্ডার লোড করতে সমস্যা হয়েছে"
+        message={error instanceof Error ? error.message : String(error)}
+        hint="সাধারণত এর কারণ: Vercel-এ SUPABASE_SERVICE_ROLE_KEY / NEXT_PUBLIC_SUPABASE_URL ভুল বা missing, অথবা ইন্টারনেট সংযোগ নেই। পেজ রিফ্রেশ করে দেখুন।"
+      />
+    );
+  }
+  // শুধু একদম প্রথমবার (কোনো ক্যাশ নেই) — loading.tsx-এর একই স্কেলেটন, তাই চোখে লাফ লাগে না
+  if (!data) return <OrdersSkeleton />;
+
   return (
     <div>
       <OrdersToolbar
@@ -356,7 +327,7 @@ export default function OrdersPageClient({ initialPage }: Props) {
         onExportAll={exportAll}
         onExportRange={exportRange}
         onRefresh={handleRefresh}
-        refreshing={refreshing || loading}
+        refreshing={refreshing || isLoading}
         onClearFilters={clearFilters}
       />
 
