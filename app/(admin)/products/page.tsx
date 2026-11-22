@@ -1,6 +1,6 @@
 import { getProductsPage, getCategoryCounts } from '@/app/actions/products';
 import { getCategories } from '@/app/actions/categories';
-import { PAGE_SIZE } from '@/lib/constants/pagination';
+import { PRODUCT_PAGE_SIZE_DEFAULT } from '@/lib/constants/pagination';
 import ProductsPageClient from './ProductsPageClient';
 import PageErrorBox from '@/components/common/PageErrorBox';
 
@@ -12,7 +12,7 @@ export const dynamic = 'force-dynamic';
 export default async function ProductsPage() {
   try {
     const [initialPage, counts, categories] = await Promise.all([
-      getProductsPage({ search: '', cat: 'all', page: 1, pageSize: PAGE_SIZE }),
+      getProductsPage({ search: '', cat: 'all', page: 1, pageSize: PRODUCT_PAGE_SIZE_DEFAULT }),
       getCategoryCounts(),
       getCategories(),
     ]);

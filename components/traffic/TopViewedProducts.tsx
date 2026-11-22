@@ -9,7 +9,7 @@ interface Props {
 function Thumb({ thumb }: { thumb: string | null }) {
   if (thumb) {
     // eslint-disable-next-line @next/next/no-img-element
-    return <img src={thumb} alt="" className="h-11 w-11 shrink-0 rounded-xl border border-border-base/70 object-cover" />;
+    return <img src={thumb} alt="" className="h-11 w-11 shrink-0 rounded-xl border border-border-base/70 object-cover object-top" />;
   }
   return (
     <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-brand-light/15 text-brand-light">

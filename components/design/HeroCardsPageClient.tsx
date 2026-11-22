@@ -494,7 +494,7 @@ export default function HeroCardsPageClient({ cards, categories, products }: Pro
                             >
                               {p.img ? (
                                 // eslint-disable-next-line @next/next/no-img-element
-                                <img src={p.img} alt="" className="h-9 w-9 shrink-0 rounded-xl border border-border-base/70 object-cover" />
+                                <img src={p.img} alt="" className="h-9 w-9 shrink-0 rounded-xl border border-border-base/70 object-cover object-top" />
                               ) : (
                                 <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-surface-muted text-muted">
                                   <Svg className="h-4 w-4">

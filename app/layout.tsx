@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import './globals.css';
+import { Analytics } from '@vercel/analytics/next';
 import { playfairDisplay, dmSans, hindSiliguri } from './fonts';
 
 export const metadata: Metadata = {
@@ -42,6 +43,7 @@ export default function RootLayout({
           className="fixed inset-0 -z-10 bg-gradient-to-b from-brand-bg via-[#DCEBFD] to-white"
         />
         {children}
+        <Analytics />
       </body>
     </html>
   );

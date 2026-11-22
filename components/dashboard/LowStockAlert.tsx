@@ -9,7 +9,7 @@ function Thumb({ thumb }: { thumb: string }) {
       <img
         src={thumb}
         alt=""
-        className="h-8 w-8 shrink-0 rounded-lg border border-black/[0.06] object-cover"
+        className="h-8 w-8 shrink-0 rounded-lg border border-black/[0.06] object-cover object-top"
         loading="lazy"
       />
     );
