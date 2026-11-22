@@ -29,21 +29,16 @@ function asFactors(v: unknown): OrderRiskFactor[] {
   );
 }
 
+export type OrderRiskRow = RiskRow;
+
 /**
- * অর্ডারগুলোর ট্রাস্ট স্কোর `order_risk` টেবিল থেকে এনে `order.risk`-এ বসায় (in-place)।
- * কখনো throw করে না — টেবিল না পাওয়া বা কুয়েরি ব্যর্থ হলে অর্ডার-লিস্ট আগের মতোই লোড হয়, শুধু ব্যাজ থাকে না।
+ * `order_risk`-এর কাঁচা সারি (DB থেকে সরাসরি বা admin_orders_page() RPC-র ভেতর থেকে)
+ * `order.risk`-এ বসায় (in-place)। কখনো throw করে না।
  */
-export async function attachOrderRisk(supabase: SupabaseClient, orders: Order[]): Promise<void> {
+export function applyOrderRiskRows(orders: Order[], rows: OrderRiskRow[]): void {
   try {
-    const ids = orders.map((o) => o.id).filter(Boolean);
-    if (ids.length === 0) return;
-    const { data, error } = await supabase
-      .from('order_risk')
-      .select('order_id, score, level, hard_limit, reasons, breakdown, ip_city, scored_at')
-      .in('order_id', ids);
-    if (error || !data) return;
     const byId = new Map<string, OrderRisk>();
-    for (const r of data as RiskRow[]) {
+    for (const r of rows) {
       byId.set(r.order_id, {
         score: Number(r.score) || 0,
         level: asLevel(r.level),
@@ -58,6 +53,25 @@ export async function attachOrderRisk(supabase: SupabaseClient, orders: Order[])
       const risk = byId.get(o.id);
       if (risk) o.risk = risk;
     }
+  } catch {
+    // ব্যাজ ছাড়াই চলবে
+  }
+}
+
+/**
+ * অর্ডারগুলোর ট্রাস্ট স্কোর `order_risk` টেবিল থেকে এনে `order.risk`-এ বসায় (in-place)।
+ * কখনো throw করে না — টেবিল না পাওয়া বা কুয়েরি ব্যর্থ হলে অর্ডার-লিস্ট আগের মতোই লোড হয়, শুধু ব্যাজ থাকে না।
+ */
+export async function attachOrderRisk(supabase: SupabaseClient, orders: Order[]): Promise<void> {
+  try {
+    const ids = orders.map((o) => o.id).filter(Boolean);
+    if (ids.length === 0) return;
+    const { data, error } = await supabase
+      .from('order_risk')
+      .select('order_id, score, level, hard_limit, reasons, breakdown, ip_city, scored_at')
+      .in('order_id', ids);
+    if (error || !data) return;
+    applyOrderRiskRows(orders, data as RiskRow[]);
   } catch {
     // ব্যাজ ছাড়াই চলবে
   }

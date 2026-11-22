@@ -5,8 +5,8 @@ import { createServiceRoleClient } from '@/lib/supabase/server';
 import { requireAdmin } from '@/lib/auth-guard';
 import { mapOrderRow, isDiamondByDeliveredCount, ORDER_STATUS_ORDER } from '@/lib/orders';
 import { syncConfirmedOrderToSheet } from '@/lib/googleSheet';
-import { attachOrderRisk } from '@/lib/orderRisk';
-import { adminCached, invalidateOrdersData, ORDERS_TAG } from '@/lib/adminCache';
+import { attachOrderRisk, applyOrderRiskRows, type OrderRiskRow } from '@/lib/orderRisk';
+import { invalidateOrdersData } from '@/lib/adminCache';
 import { isValidUuid } from '@/lib/security';
 import type { Order, OrderStatus } from '@/types';
 
@@ -57,9 +57,9 @@ export interface OrdersPageResult {
 // PostgREST .or() ফিল্টারে কমা/বন্ধনী/ওয়াইল্ডকার্ড ভেঙে যায় — সেগুলো বাদ দেওয়া হয়
 const SEARCH_UNSAFE = /[%_*\\,()"]/g;
 
-// ভেতরের আসল কুয়েরি — cookies/requireAdmin ছাড়া (ক্যাশ-করা ফাংশনে সেগুলো চলে না)।
-// এক্সপোর্টেড listOrdersPage আগে requireAdmin() ডেকে তবেই এটা ডাকে।
-async function fetchOrdersPage(params: OrdersPageParams): Promise<OrdersPageResult> {
+// পুরনো পথ (ফলব্যাক): ১০টা আলাদা রিকোয়েস্ট, তিন ধাপে। admin_orders_page() ফাংশন DB-তে না থাকলে
+// (_migration_reference/003_admin_orders_page.sql এখনো না চালানো হলে) এটাই চলে — ফলাফল হুবহু একই।
+async function fetchOrdersPageLegacy(params: OrdersPageParams): Promise<OrdersPageResult> {
   const supabase = createServiceRoleClient();
 
   const pageSize = Math.min(Math.max(1, Math.floor(Number(params.pageSize)) || 14), 100);
@@ -131,9 +131,72 @@ async function fetchOrdersPage(params: OrdersPageParams): Promise<OrdersPageResu
   };
 }
 
-// 🚀 ফিল্টার/পেজ অনুযায়ী ফলাফল সার্ভারে ক্যাশ হয় (ট্যাগ: অর্ডার বদলালে মুছে যায়, সর্বোচ্চ ২ মিনিট)।
-// সার্চ-টার্ম যা-খুশি হতে পারে বলে সার্চসহ কুয়েরি ক্যাশ করা হয় না — ক্যাশ ফুলে যাওয়া ঠেকাতে।
-const fetchOrdersPageCached = adminCached(fetchOrdersPage, ['admin-orders-page'], [ORDERS_TAG]);
+// ── নতুন পথ: admin_orders_page() RPC — পেজের সারি, মোট, ৬টা স্ট্যাটাস-কাউন্ট, ডায়মন্ড delivered-কাউন্ট ও রিস্ক
+// স্কোর সব একটা DB কলে (১ নেটওয়ার্ক ট্রিপ; আগে ১০টা রিকোয়েস্ট × ৩ ধাপ)। ──
+interface OrdersRpcResult {
+  rows: unknown[];
+  total: number;
+  grandTotal: number;
+  statusCounts: Partial<Record<OrderStatus, number>>;
+  deliveredByUser: Record<string, number>;
+  risk: Record<string, OrderRiskRow>;
+}
+
+async function fetchOrdersPageRpc(params: OrdersPageParams): Promise<OrdersPageResult> {
+  const supabase = createServiceRoleClient();
+  const { data, error } = await supabase.rpc('admin_orders_page', {
+    p_page: params.page,
+    p_page_size: params.pageSize,
+    p_status: params.status,
+    p_search: params.search,
+    p_from: params.fromIso ?? null,
+    p_to: params.toIso ?? null,
+  });
+  const res = data as OrdersRpcResult | null;
+  if (error) throw new Error(error.message);
+  if (!res || !Array.isArray(res.rows)) throw new Error('admin_orders_page: অপ্রত্যাশিত রেসপন্স');
+
+  const rows = res.rows.map((raw) => {
+    const order = mapOrderRow(raw);
+    const delivered = order.user_id ? Number(res.deliveredByUser?.[order.user_id]) || 0 : 0;
+    if (isDiamondByDeliveredCount(delivered)) order.member_tier = 'diamond';
+    return order;
+  });
+  applyOrderRiskRows(rows, Object.values(res.risk ?? {}));
+
+  const statusCounts = Object.fromEntries(
+    ORDER_STATUS_ORDER.map((st) => [st, Number(res.statusCounts?.[st]) || 0])
+  ) as Record<OrderStatus, number>;
+
+  return {
+    rows,
+    total: Number(res.total) || 0,
+    grandTotal: Number(res.grandTotal) || 0,
+    statusCounts,
+  };
+}
+
+// RPC না থাকলে (বা ব্যর্থ হলে) প্রতি রিকোয়েস্টে ব্যর্থ কল না চালিয়ে ৬০ সেকেন্ড পুরনো পথে চলি,
+// তারপর আবার চেষ্টা — তাই SQL বসানোর ১ মিনিটের মধ্যে ডিপ্লয় ছাড়াই নতুন পথ চালু হয়ে যায়।
+const RPC_RETRY_MS = 60_000;
+let rpcDisabledUntil = 0;
+
+// ভেতরের আসল কুয়েরি — cookies/requireAdmin ছাড়া। এক্সপোর্টেড listOrdersPage আগে requireAdmin() ডেকে তবেই এটা ডাকে।
+//
+// 🧹 আগে এখানে unstable_cache (১২০ সেকেন্ড, ORDERS_TAG) ছিল। সরানো হলো: এক কলের RPC যথেষ্ট দ্রুত, আর ক্যাশের
+// জন্য ইনভ্যালিডেশন-নাচ (রিয়েলটাইম → ক্যাশ-মোছা অ্যাকশন → রিফ্রেশ) নতুন অর্ডার দেখাতে সেকেন্ড দেরি করাত এবং
+// রেসে পুরনো ডাটা ফেরত দিতে পারত। এখন সবসময় সরাসরি, সতেজ ডাটা।
+async function fetchOrdersPage(params: OrdersPageParams): Promise<OrdersPageResult> {
+  if (Date.now() >= rpcDisabledUntil) {
+    try {
+      return await fetchOrdersPageRpc(params);
+    } catch (err) {
+      rpcDisabledUntil = Date.now() + RPC_RETRY_MS;
+      console.warn('[orders] admin_orders_page RPC ব্যবহার করা গেল না, পুরনো পথে ফিরছি:', err instanceof Error ? err.message : err);
+    }
+  }
+  return fetchOrdersPageLegacy(params);
+}
 
 export async function listOrdersPage(params: OrdersPageParams): Promise<OrdersPageResult> {
   await requireAdmin();
@@ -145,8 +208,7 @@ export async function listOrdersPage(params: OrdersPageParams): Promise<OrdersPa
     fromIso: params.fromIso ?? null,
     toIso: params.toIso ?? null,
   };
-  if (normalized.search.trim()) return fetchOrdersPage(normalized);
-  return fetchOrdersPageCached(normalized);
+  return fetchOrdersPage(normalized);
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -237,9 +299,9 @@ export async function updateOrderStatus(id: string, status: OrderStatus): Promis
   // (lib/adminCache.ts, unstable_cache + ADMIN_CACHE_SECONDS=120s)
   // ব্যবহার করে — তাই invalidateOrdersData() একাই যথেষ্ট: ডাটা সর্বোচ্চ
   // ~২ মিনিট পুরনো থাকতে পারে, কিন্তু Router Cache অক্ষত থাকায় পেজ
-  // সুইচে কোনো স্কেলেটন ফ্ল্যাশ হয় না। বর্তমান ট্যাব নিজেই status বদলের
-  // পর load(..., true)/clearOrdersCache() দিয়ে সাথে সাথে নিজের ডাটা
-  // রিফ্রেশ করে নেয় (OrdersPageClient.tsx), তাই তাৎক্ষণিক ফিডব্যাকও মিস হয় না।
+  // সুইচে কোনো স্কেলেটন ফ্ল্যাশ হয় না। অর্ডার-তালিকা সার্ভারে ক্যাশ হয় না (এক-কলের RPC), আর
+  // বর্তমান ট্যাব নিজেই status বদলের পর SWR ক্যাশ আপডেট ও রিভ্যালিডেট করে (OrdersPageClient.tsx),
+  // তাই তাৎক্ষণিক ফিডব্যাকও মিস হয় না।
   invalidateOrdersData();
 
   return { status: 'ok' };

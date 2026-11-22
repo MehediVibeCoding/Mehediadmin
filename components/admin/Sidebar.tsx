@@ -6,13 +6,22 @@ import { useSoundMuted } from '@/components/admin/useSoundMuted';
 import { useAnyModalOpen } from '@/components/admin/useAnyModalOpen';
 import { usePathname } from 'next/navigation';
 import { logout } from '@/app/actions/auth';
-import { clearOrdersCache } from '@/lib/clientOrdersCache';
+import { preload } from 'swr';
+import { API, adminFetch } from '@/lib/adminApi';
+import { clearAdminCache, ordersUrl } from '@/lib/ordersSwr';
 import ConfirmDialog from '@/components/common/ConfirmDialog';
 import PendingOrdersBadge from '@/components/admin/PendingOrdersBadge';
 import { BrandLogo, BrandMark } from '@/components/common/BrandLogo';
 
 // external হলে নতুন ট্যাবে সাধারণ <a> (যেমন রিকভারি হাব — সার্ভার রিডাইরেক্ট হয়ে অন্য ডোমেইনে যায়),
 // নইলে স্বাভাবিক Next <Link>। বাকি props (className, onClick, aria-*) দুই ক্ষেত্রেই একই।
+// 🚀 মেনুর লিংকে মাউস/আঙুল পৌঁছালেই সেই পেজের ডাটা পেছনে টানা শুরু — ক্লিক করার সময় প্রায় তৈরি থাকে।
+// (SWR preload: একই ডাটা দুবার টানে না; পেজ খুলে সেই ডাটাই সাথে সাথে ব্যবহার করে।)
+function warmRoute(href: string): void {
+  if (href === '/') void preload(API.dashboard, adminFetch);
+  else if (href === '/orders') void preload(ordersUrl({ page: 1, status: 'all', search: '', from: null, to: null }), adminFetch);
+}
+
 function NavLink({ external, href, children, ...rest }: React.ComponentProps<'a'> & { external?: boolean; href: string }) {
   if (external) {
     return (
@@ -22,7 +31,13 @@ function NavLink({ external, href, children, ...rest }: React.ComponentProps<'a'
     );
   }
   return (
-    <Link href={href} {...(rest as Omit<React.ComponentProps<typeof Link>, 'href'>)}>
+    <Link
+      href={href}
+      onPointerEnter={() => warmRoute(href)}
+      onFocus={() => warmRoute(href)}
+      onTouchStart={() => warmRoute(href)}
+      {...(rest as Omit<React.ComponentProps<typeof Link>, 'href'>)}
+    >
       {children}
     </Link>
   );
@@ -742,6 +757,7 @@ function MobileDock({
                 aria-label={slot.label}
                 aria-current={i === routeSlot ? 'page' : undefined}
                 onClick={() => i !== routeSlot && setPending(i)}
+                onTouchStart={() => warmRoute(slot.href as string)}
                 className="relative z-10 flex h-[54px] items-center justify-center"
               >
                 <span
@@ -760,6 +776,8 @@ function MobileDock({
               href={slot.href as string}
               aria-current={i === routeSlot ? 'page' : undefined}
               onClick={() => i !== routeSlot && setPending(i)}
+              onTouchStart={() => warmRoute(slot.href as string)}
+              onPointerEnter={() => warmRoute(slot.href as string)}
               className={tabCls(active)}
             >
               <NavIcon className={iconCls(active)}>{slot.icon}</NavIcon>
@@ -1004,10 +1022,10 @@ export default function Sidebar() {
           tone="danger"
           onConfirm={() => {
             setLoggingOut(true);
-            // 🛡️ অডিট ফিক্স: লগআউটের আগে ব্রাউজারের মেমোরি-ক্যাশ (clientOrdersCache)
+            // 🛡️ অডিট ফিক্স: লগআউটের আগে ব্রাউজারের মেমোরি-ক্যাশ (SWR: অর্ডার/ড্যাশবোর্ড ইত্যাদি)
             // পরিষ্কার করা হচ্ছে — নইলে শেয়ার্ড/পাবলিক ব্রাউজারে লগআউটের পরেও
             // রিফ্রেশ না করা পর্যন্ত আগের অর্ডার-ডাটা মেমোরিতে থেকে যেত।
-            clearOrdersCache();
+            clearAdminCache();
             logoutFormRef.current?.requestSubmit();
           }}
           onCancel={() => setConfirmLogout(false)}

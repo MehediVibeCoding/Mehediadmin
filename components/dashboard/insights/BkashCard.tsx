@@ -1,8 +1,10 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 import Link from 'next/link';
-import { listBkashPage, type BkashPageResult } from '@/app/actions/bkash';
+import useSWR from 'swr';
+import type { BkashPageResult } from '@/app/actions/bkash';
+import { API, adminFetch } from '@/lib/adminApi';
 import { useOrdersRealtime } from '@/components/admin/OrdersRealtimeProvider';
 import InsightCard from '@/components/dashboard/insights/InsightCard';
 import { fmtNum, fmtTaka } from '@/components/dashboard/insights/charts';
@@ -20,26 +22,19 @@ function Tile({ label, value, note, tone }: { label: string; value: string; note
 }
 
 // বিকাশ হিসাব — ড্যাশবোর্ডের ইনসাইট কার্ডের প্রথমটা। আজকের পেমেন্ট, কোনটা অর্ডারে লেগেছে, কোনটা বেওয়ারিশ।
-// ডাটা বিকাশ পেজের একই সার্ভার অ্যাকশন (listBkashPage) থেকে — তাই দুই জায়গার সংখ্যা সবসময় মেলে।
+// ডাটা বিকাশ পেজের একই সার্ভার ফাংশন (listBkashPage, GET রুট /api/admin/bkash-summary দিয়ে) থেকে — তাই দুই জায়গার সংখ্যা সবসময় মেলে।
 export default function BkashCard() {
-  const [snap, setSnap] = useState<Snap | null>(null);
-  const [error, setError] = useState(false);
   const { ordersVersion } = useOrdersRealtime();
+  const { data, error: swrError, mutate } = useSWR<BkashPageResult>(API.bkashSummary, adminFetch, {
+    shouldRetryOnError: false,
+  });
+  const snap: Snap | null = data ? { counts: data.counts, today: data.today } : null;
+  const error = !!swrError && !data;
 
+  // রিয়েলটাইম ইভেন্টের পর (সার্ভার-ক্যাশ মোছা হলে) নতুন করে আনি
   useEffect(() => {
-    let cancelled = false;
-    listBkashPage({ page: 1, pageSize: 1, filter: 'all', search: '' })
-      .then((r) => {
-        if (cancelled) return;
-        setSnap({ counts: r.counts, today: r.today });
-        setError(false);
-      })
-      .catch(() => {
-        if (!cancelled) setError(true);
-      });
-    return () => {
-      cancelled = true;
-    };
+    if (ordersVersion > 0) void mutate();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ordersVersion]);
 
   const today = snap?.today;
