@@ -6,6 +6,13 @@ import { playfairDisplay, dmSans, hindSiliguri } from './fonts';
 export const metadata: Metadata = {
   title: 'Vangcur Admin',
   description: 'Vangcur — Admin Panel',
+  // অ্যাডমিন প্যানেল কোনো সার্চ ইঞ্জিনে যেন না আসে (লগইন পেজসহ)
+  robots: {
+    index: false,
+    follow: false,
+    nocache: true,
+    googleBot: { index: false, follow: false, noimageindex: true, nosnippet: true },
+  },
 };
 
 export const viewport: Viewport = {
