@@ -528,7 +528,7 @@ function ModelPreview({
       <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white text-2xl">
         {imgSrc ? (
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={imgSrc} alt="" className="h-full w-full object-cover" />
+          <img src={imgSrc} alt="" className="h-full w-full object-cover object-top" />
         ) : (
           <span>{imgs[0] || '📦'}</span>
         )}

@@ -11,7 +11,7 @@ import {
   type ProductsPageResult,
   type CategoryCounts,
 } from '@/app/actions/products';
-import { PAGE_SIZE } from '@/lib/constants/pagination';
+import { PRODUCT_PAGE_SIZE_DEFAULT } from '@/lib/constants/pagination';
 import ProductsTable from '@/components/products/ProductsTable';
 import ProductModal from '@/components/products/ProductModal';
 import { useToast } from '@/components/admin/Toast';
@@ -43,25 +43,26 @@ export default function ProductsPageClient({ initialPage, initialCounts, categor
   const [counts, setCounts] = useState<CategoryCounts>(initialCounts);
   const [loading, setLoading] = useState(false);
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState<number>(PRODUCT_PAGE_SIZE_DEFAULT);
   const [catFilter, setCatFilter] = useState('all');
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [modal, setModal] = useState<ModalState | null>(null);
 
-  const paramsRef = useRef({ page, catFilter, debouncedQuery });
-  paramsRef.current = { page, catFilter, debouncedQuery };
+  const paramsRef = useRef({ page, pageSize, catFilter, debouncedQuery });
+  paramsRef.current = { page, pageSize, catFilter, debouncedQuery };
 
   // দেরিতে আসা পুরনো রেসপন্স যেন নতুনটাকে না ঢেকে দেয় (customers পেজের একই প্যাটার্ন)
   const reqIdRef = useRef(0);
 
-  const load = useCallback(async (p: { page: number; catFilter: string; debouncedQuery: string }) => {
+  const load = useCallback(async (p: { page: number; pageSize: number; catFilter: string; debouncedQuery: string }) => {
     const id = ++reqIdRef.current;
     setLoading(true);
     try {
-      const res = await getProductsPage({ search: p.debouncedQuery, cat: p.catFilter, page: p.page, pageSize: PAGE_SIZE });
+      const res = await getProductsPage({ search: p.debouncedQuery, cat: p.catFilter, page: p.page, pageSize: p.pageSize });
       if (id !== reqIdRef.current) return;
       setData(res);
-      const maxPage = Math.max(1, Math.ceil(res.total / PAGE_SIZE));
+      const maxPage = Math.max(1, Math.ceil(res.total / p.pageSize));
       if (p.page > maxPage) setPage(maxPage);
     } catch {
       if (id === reqIdRef.current) showToastRef.current('❌ প্রোডাক্ট লোড ব্যর্থ হয়েছে');
@@ -94,9 +95,9 @@ export default function ProductsPageClient({ initialPage, initialCounts, categor
       didMountRef.current = true;
       return;
     }
-    load({ page, catFilter, debouncedQuery });
+    load({ page, pageSize, catFilter, debouncedQuery });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, catFilter, debouncedQuery]);
+  }, [page, pageSize, catFilter, debouncedQuery]);
 
   // ক্যাটাগরি ম্যানেজমেন্ট পেজের "+ প্রোডাক্ট" বাটন থেকে আসলে (?openAdd=<catId>)
   // সেই ক্যাটাগরি প্রি-সিলেক্ট করে অ্যাড-মোডাল খুলে দাও, তারপর URL পরিষ্কার করো
@@ -137,7 +138,11 @@ export default function ProductsPageClient({ initialPage, initialCounts, categor
         rows={data.rows}
         total={data.total}
         page={page}
-        pageSize={PAGE_SIZE}
+        pageSize={pageSize}
+        onPageSizeChange={(n) => {
+          setPageSize(n);
+          setPage(1);
+        }}
         loading={loading}
         query={query}
         catFilter={catFilter}

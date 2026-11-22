@@ -30,7 +30,7 @@ function Thumb({ emoji }: { emoji?: string }) {
     <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-brand-light/[0.12]">
       {isImg ? (
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={val} alt="" className="h-full w-full object-cover" />
+        <img src={val} alt="" className="h-full w-full object-cover object-top" />
       ) : (
         <span className="text-[20px] leading-none">{val}</span>
       )}

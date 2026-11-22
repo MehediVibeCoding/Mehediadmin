@@ -13,12 +13,14 @@ import ConfirmDialog from '@/components/common/ConfirmDialog';
 import { useToast } from '@/components/admin/Toast';
 import { notifyCatalogSyncCheck } from '@/lib/catalogSyncEvent';
 import { badgeColorClass } from '@/lib/badgeStyle';
+import { PRODUCT_PAGE_SIZE_OPTIONS } from '@/lib/constants/pagination';
 
 interface Props {
   rows: ProductListRow[]; // বর্তমান পেজের সারি — সার্ভার থেকে আগেই সার্চ/ক্যাটাগরি/পেজ করা
   total: number; // বর্তমান ফিল্টারে মোট প্রোডাক্ট (পেজিনেশনের জন্য)
   page: number;
   pageSize: number;
+  onPageSizeChange: (n: number) => void; // প্রতি পেজে কয়টি প্রোডাক্ট (২০ / ১০০)
   loading: boolean;
   query: string;
   catFilter: string;
@@ -96,7 +98,7 @@ function Thumb({ src, size }: { src: string; size: number }) {
     >
       {isImgUrl ? (
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={src} alt="" className="h-full w-full object-cover" />
+        <img src={src} alt="" className="h-full w-full object-cover object-top" />
       ) : (
         <span style={{ fontSize: size * 0.5 }} className="leading-none">
           {src}
@@ -452,6 +454,7 @@ export default function ProductsTable({
   total,
   page,
   pageSize,
+  onPageSizeChange,
   loading,
   query,
   catFilter,
@@ -787,9 +790,40 @@ export default function ProductsTable({
 
       {/* মোট সংখ্যা + ড্র্যাগ হিন্ট */}
       <div className="mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-1">
-        <span className="rounded-full bg-brand-light/15 px-3 py-1.5 font-body text-[12px] font-black text-ink">
-          মোট {counts.all.toLocaleString('en-US')}টি প্রোডাক্ট
-        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="rounded-full bg-brand-light/15 px-3 py-1.5 font-body text-[12px] font-black text-ink">
+            মোট {counts.all.toLocaleString('en-US')}টি প্রোডাক্ট
+          </span>
+          <label className="flex items-center gap-1.5 font-body text-[11.5px] font-extrabold text-ink/70">
+            <span>প্রতি পেজে</span>
+            <span className="relative">
+              <select
+                value={pageSize}
+                onChange={(e) => onPageSizeChange(Number(e.target.value))}
+                disabled={loading}
+                aria-label="প্রতি পেজে কয়টি প্রোডাক্ট দেখাবে"
+                className="h-8 cursor-pointer appearance-none rounded-full border border-border-base/80 bg-white pl-3 pr-7 font-body text-[12px] font-black text-ink outline-none transition-colors duration-brand hover:border-brand-light focus:border-brand-light disabled:opacity-50"
+              >
+                {PRODUCT_PAGE_SIZE_OPTIONS.map((n) => (
+                  <option key={n} value={n}>
+                    {n} পিস
+                  </option>
+                ))}
+              </select>
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="3"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="pointer-events-none absolute right-2.5 top-1/2 h-[11px] w-[11px] -translate-y-1/2 text-brand-light"
+              >
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </span>
+          </label>
+        </div>
         <span className="flex items-center gap-1.5 font-body text-[11.5px] font-semibold text-ink/60">
           <span className="text-brand-light">
             <GripIcon />
