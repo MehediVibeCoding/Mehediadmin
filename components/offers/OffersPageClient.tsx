@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { usePageRefresh } from '@/components/admin/SwrPage';
 import type { OfferConfig, OfferActiveModel } from '@/types';
 import type { ProductPickerRow } from '@/app/actions/products';
 import {
@@ -75,7 +75,7 @@ const MODEL_META: { key: ModelKey; title: string; subtitle: string; icon: React.
 ];
 
 export default function OffersPageClient({ config, products }: Props) {
-  const router = useRouter();
+  const router = usePageRefresh();
   const { showToast } = useToast();
   const [cfg, setCfg] = useState<OfferConfig>(config);
   const [editor, setEditor] = useState<EditorState | null>(null);

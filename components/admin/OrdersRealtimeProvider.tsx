@@ -1,7 +1,7 @@
 'use client';
 
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
-import { usePathname, useRouter } from 'next/navigation';
+import { useRouter } from 'next/navigation';
 import useSWR, { mutate } from 'swr';
 import { createClient } from '@/lib/supabase/client';
 import { API, adminFetch, adminPost } from '@/lib/adminApi';
@@ -25,9 +25,8 @@ const OrdersRealtimeContext = createContext<OrdersRealtimeContextValue>({
 // তাই ফিরে এলে সব ডাটা নতুন করে আনা হয়।
 const HIDDEN_RESET_MS = 60_000;
 
-// যেসব পেজ নিজেই SWR দিয়ে ডাটা আনে (সার্ভার-রেন্ডার ডাটা নেই) — এগুলোতে router.refresh() অপ্রয়োজনীয়
-// (বাড়তি একটা পুরো-পেজ সার্ভার রেন্ডার বাঁচে)। বাকি পেজে (প্রফিট, কাস্টমার…) আগের মতোই রিফ্রেশ হয়।
-const SWR_DRIVEN_PATHS = new Set(['/', '/orders']);
+// এখন সব অ্যাডমিন পেজই নিজে SWR দিয়ে ডাটা আনে (সার্ভার-রেন্ডার ডাটা নেই) — তাই আর router.refresh()
+// লাগে না (বাড়তি একটা পুরো-পেজ সার্ভার রেন্ডার বাঁচে); পেজগুলোর SWR-কী নিচে সরাসরি নতুন করা হয়।
 
 const fetchPendingCount = (url: string) => adminFetch<{ count: number }>(url).then((r) => r.count);
 
@@ -42,9 +41,6 @@ const fetchPendingCount = (url: string) => adminFetch<{ count: number }>(url).th
 export function OrdersRealtimeProvider({ children }: { children: React.ReactNode }) {
   const [ordersVersion, setOrdersVersion] = useState(0);
   const router = useRouter();
-  const pathname = usePathname();
-  const pathnameRef = useRef(pathname);
-  pathnameRef.current = pathname;
   const { showToast } = useToast();
   const showToastRef = useRef(showToast);
   showToastRef.current = showToast;
@@ -78,8 +74,11 @@ export function OrdersRealtimeProvider({ children }: { children: React.ReactNode
         }
         void mutate(API.dashboard);
         void mutate(API.bkashSummary);
+        void mutate(API.profit); // অর্ডার বদলালে প্রফিটও বদলায় (কাস্টমার-তালিকা নিজে ordersVersion ধরে)
+        // অর্ডারে স্টকও বদলায় — খোলা প্রোডাক্ট-তালিকা/গণনা
+        void mutate((key) => typeof key === 'string' && key.startsWith(API.products + '?'));
+        void mutate(API.productCounts);
         setOrdersVersion((v) => v + 1);
-        if (!SWR_DRIVEN_PATHS.has(pathnameRef.current)) router.refresh();
       }, 400);
     };
 

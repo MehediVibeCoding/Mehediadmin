@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { usePageRefresh } from '@/components/admin/SwrPage';
 import {
   SHOWCASE_LIMITS as L,
   type ShowcaseCard,
@@ -900,7 +900,7 @@ function withLinks(c: ShowcaseConfig): ShowcaseConfig {
 }
 
 export default function HomeShowcasePageClient({ config, categories, collectionCounts }: Props) {
-  const router = useRouter();
+  const router = usePageRefresh();
   const { showToast } = useToast();
   const [cfg, setCfg] = useState<ShowcaseConfig>(() => withLinks(config));
   const [savedSnapshot, setSavedSnapshot] = useState(() => JSON.stringify(withLinks(config)));

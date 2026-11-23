@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { usePageRefresh } from '@/components/admin/SwrPage';
 import { createClient } from '@/lib/supabase/client';
 import type { Coupon, CouponStats } from '@/types';
 import CouponStatCards from '@/components/coupons/CouponStatCards';
@@ -14,7 +14,7 @@ interface Props {
 }
 
 export default function CouponsPageClient({ initialCoupons, initialStats }: Props) {
-  const router = useRouter();
+  const router = usePageRefresh();
   const [coupons, setCoupons] = useState(initialCoupons);
   const [stats, setStats] = useState(initialStats);
   const [modal, setModal] = useState<{ coupon?: Coupon } | null>(null);

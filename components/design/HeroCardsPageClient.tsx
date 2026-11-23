@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { usePageRefresh } from '@/components/admin/SwrPage';
 import type { HeroCard, HeroLinkType, HeroProductOption } from '@/lib/constants/heroCards';
 import { HERO_CARDS_MAX } from '@/lib/constants/heroCards';
 import type { CategoryOption } from '@/lib/constants/categories';
@@ -53,7 +53,7 @@ function Svg({ children, className = 'h-4 w-4', sw = 2.2 }: { children: React.Re
 }
 
 export default function HeroCardsPageClient({ cards, categories, products }: Props) {
-  const router = useRouter();
+  const router = usePageRefresh();
   const { showToast } = useToast();
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [saving, setSaving] = useState(false);

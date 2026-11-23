@@ -9,6 +9,7 @@ import { logout } from '@/app/actions/auth';
 import { preload } from 'swr';
 import { API, adminFetch } from '@/lib/adminApi';
 import { clearAdminCache, ordersUrl } from '@/lib/ordersSwr';
+import { PAGE_SIZE, PRODUCT_PAGE_SIZE_DEFAULT } from '@/lib/constants/pagination';
 import ConfirmDialog from '@/components/common/ConfirmDialog';
 import PendingOrdersBadge from '@/components/admin/PendingOrdersBadge';
 import { BrandLogo, BrandMark } from '@/components/common/BrandLogo';
@@ -20,6 +21,13 @@ import { BrandLogo, BrandMark } from '@/components/common/BrandLogo';
 function warmRoute(href: string): void {
   if (href === '/') void preload(API.dashboard, adminFetch);
   else if (href === '/orders') void preload(ordersUrl({ page: 1, status: 'all', search: '', from: null, to: null }), adminFetch);
+  else if (href === '/products') {
+    void preload(API.categories, adminFetch);
+    void preload(API.productCounts, adminFetch);
+    void preload(`${API.products}?page=1&pageSize=${PRODUCT_PAGE_SIZE_DEFAULT}&cat=all`, adminFetch);
+  } else if (href === '/customers') void preload(`${API.customers}?page=1&pageSize=${PAGE_SIZE}`, adminFetch);
+  else if (href === '/profit') void preload(API.profit, adminFetch);
+  else if (href === '/bkash-transactions') void preload(`${API.bkash}?page=1&pageSize=${PAGE_SIZE}&filter=all`, adminFetch);
 }
 
 function NavLink({ external, href, children, ...rest }: React.ComponentProps<'a'> & { external?: boolean; href: string }) {

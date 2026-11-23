@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { usePageRefresh } from '@/components/admin/SwrPage';
 import type { CategoryOption } from '@/lib/constants/categories';
 import { getCleanIcon } from '@/lib/constants/categories';
 import { sanitizeSvgHtml } from '@/lib/sanitizeSvg';
@@ -31,7 +31,7 @@ interface EditorState {
 }
 
 export default function CategoriesPageClient({ categories, productCounts }: Props) {
-  const router = useRouter();
+  const router = usePageRefresh();
   const { showToast } = useToast();
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [saving, setSaving] = useState(false);
