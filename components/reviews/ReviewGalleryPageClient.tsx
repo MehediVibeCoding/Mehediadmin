@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { usePageRefresh } from '@/components/admin/SwrPage';
 import type { Review } from '@/types';
 import {
   addReview,
@@ -25,7 +25,7 @@ interface EditorState {
 }
 
 export default function ReviewGalleryPageClient({ reviews }: Props) {
-  const router = useRouter();
+  const router = usePageRefresh();
   const { showToast } = useToast();
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);

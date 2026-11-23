@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { getTrafficData } from '@/app/actions/traffic';
+import { API, adminFetch } from '@/lib/adminApi';
 import { findPeakWindow, peakHourLabels } from '@/lib/traffic';
 import type { TrafficData } from '@/lib/analytics/types';
 import {
@@ -67,7 +67,9 @@ export default function TrafficPageClient({ initialData }: Props) {
   async function load(range: DateRange, fresh: boolean) {
     setLoading(true);
     try {
-      const next = await getTrafficData({ start: toYmd(range.start), end: toYmd(range.end) }, { fresh });
+      const qs = new URLSearchParams({ start: toYmd(range.start), end: toYmd(range.end) });
+      if (fresh) qs.set('fresh', '1');
+      const next = await adminFetch<TrafficData>(`${API.traffic}?${qs.toString()}`);
       setData(next);
       setDateRange({ start: parseYmd(next.range.start), end: parseYmd(next.range.end) });
       if (fresh) showToast('🔄 রিফ্রেশ হয়েছে');

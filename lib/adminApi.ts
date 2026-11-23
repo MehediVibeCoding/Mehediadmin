@@ -10,6 +10,22 @@ export const API = {
   liveVisitors: '/api/admin/live-visitors',
   bkashSummary: '/api/admin/bkash-summary',
   revalidate: '/api/admin/revalidate',
+  // পেজ-ডাটা (শেল আগে খোলে, ডাটা পরে এখান থেকে আসে)
+  products: '/api/admin/products',
+  productCounts: '/api/admin/product-counts',
+  categories: '/api/admin/categories',
+  customers: '/api/admin/customers',
+  profit: '/api/admin/profit',
+  bkash: '/api/admin/bkash',
+  coupons: '/api/admin/coupons',
+  traffic: '/api/admin/traffic',
+  offers: '/api/admin/offers',
+  reviewsQa: '/api/admin/reviews-qa',
+  reviewGallery: '/api/admin/review-gallery',
+  designCategories: '/api/admin/design-categories',
+  guideTemplates: '/api/admin/guide-templates',
+  heroCards: '/api/admin/hero-cards',
+  homeShowcase: '/api/admin/home-showcase',
 } as const;
 
 export class AdminApiError extends Error {

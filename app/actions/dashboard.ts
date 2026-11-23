@@ -87,6 +87,26 @@ async function loadInsightRows(): Promise<InsightOrderRow[]> {
   return all;
 }
 
+// 🚀 হিসাব এখন ডাটাবেজের admin_dashboard_insights() ফাংশনে (একটা কল, ছোট JSON)। ফাংশন না থাকলে/ব্যর্থ হলে
+// ৬০ সেকেন্ড পুরনো পথে (loadInsightRows + computeInsights) চলে, তারপর আবার চেষ্টা। ৯০ দিনে অর্ডার না থাকলে null।
+const INSIGHTS_RETRY_MS = 60_000;
+let insightsRpcDisabledUntil = 0;
+
+async function loadInsights(): Promise<DashboardInsights> {
+  if (Date.now() >= insightsRpcDisabledUntil) {
+    try {
+      const { data, error } = await createServiceRoleClient().rpc('admin_dashboard_insights');
+      if (error) throw new Error(error.message);
+      return data ? (data as DashboardInsights) : EMPTY_INSIGHTS;
+    } catch (err) {
+      insightsRpcDisabledUntil = Date.now() + INSIGHTS_RETRY_MS;
+      console.warn('[dashboard] admin_dashboard_insights RPC ব্যবহার করা গেল না, পুরনো পথে ফিরছি:', err instanceof Error ? err.message : err);
+    }
+  }
+  const rows = await safe(loadInsightRows(), [] as InsightOrderRow[]);
+  return rows.length > 0 ? computeInsights(rows) : EMPTY_INSIGHTS;
+}
+
 async function loadUnusedBkash(): Promise<number> {
   const supabase = createServiceRoleClient();
   const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
@@ -131,7 +151,7 @@ const loadDashboardCached = adminCached(
   async (): Promise<DashboardData> => {
     const supabase = createServiceRoleClient();
 
-    const [summaryRes, recentRes, lowRes, insightRows, unusedBkash, unansweredQuestions] = await Promise.all([
+    const [summaryRes, recentRes, lowRes, insights, unusedBkash, unansweredQuestions] = await Promise.all([
       supabase.rpc('admin_dashboard_summary'),
       supabase.from('orders').select('*').order('created_at', { ascending: false }).limit(5),
       supabase
@@ -139,7 +159,7 @@ const loadDashboardCached = adminCached(
         .select('id, name, stock, imgs, sort_order')
         .or(`stock.is.null,stock.lte.${LOW_STOCK_LIMIT}`)
         .order('sort_order', { ascending: true }),
-      safe(loadInsightRows(), [] as InsightOrderRow[]),
+      safe(loadInsights(), EMPTY_INSIGHTS),
       safe(loadUnusedBkash(), 0),
       safe(loadUnansweredQuestions(), 0),
     ]);
@@ -159,8 +179,6 @@ const loadDashboardCached = adminCached(
         thumb: ((p.imgs as string[] | null) || [])[0] || '📦',
       }))
       .sort((a, b) => a.stock - b.stock); // কুয়েরিতেই sort_order ধরা, এখানে শুধু স্টক কম থেকে বেশি (Array.sort স্থিতিশীল)
-
-    const insights = insightRows.length > 0 ? computeInsights(insightRows) : EMPTY_INSIGHTS;
 
     return {
       stats: {

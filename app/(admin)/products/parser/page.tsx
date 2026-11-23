@@ -1,9 +1,7 @@
-import { getCategories } from '@/app/actions/categories';
-import ParserPageClient from './ParserPageClient';
+import { ParserLoader } from '@/components/admin/pageLoaders';
 
 export const dynamic = 'force-dynamic';
 
-export default async function ParserPage() {
-  const categories = await getCategories();
-  return <ParserPageClient categories={categories} />;
+export default function ParserPage() {
+  return <ParserLoader />;
 }

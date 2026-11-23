@@ -9,6 +9,8 @@ import ImageManager from '@/components/products/ImageManager';
 import ProductModal from '@/components/products/ProductModal';
 import SectionHeading from '@/components/common/SectionHeading';
 import { TEXTAREA_CLS } from '@/components/common/FormField';
+import { mutate } from 'swr';
+import { API } from '@/lib/adminApi';
 import { useToast } from '@/components/admin/Toast';
 
 const STATUS_MESSAGES = ['তথ্য পড়ছি...', 'নাম ও দাম বের করছি...', 'Features ও Specs সাজাচ্ছি...', 'FAQ ও বর্ণনা গোছাচ্ছি...'];
@@ -65,7 +67,10 @@ export default function ParserPageClient({ categories }: { categories: CategoryO
   function handleSaved() {
     setModalState(null);
     router.push('/products');
-    router.refresh();
+    // নতুন প্রোডাক্ট যোগ হয়েছে — প্রোডাক্ট-তালিকা/গণনার ক্যাশ নতুন করে আনা
+    void mutate((key) => typeof key === 'string' && key.startsWith(API.products + '?'));
+    void mutate(API.productCounts);
+    void mutate(API.designCategories);
   }
 
   const charCount = text.trim().length;

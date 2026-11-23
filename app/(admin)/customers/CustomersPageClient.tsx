@@ -1,8 +1,11 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import useSWR, { mutate } from 'swr';
 import type { Customer, Order, OrderStatus } from '@/types';
-import { getCustomersPage, type CustomersPageResult } from '@/app/actions/customers';
+import type { CustomersPageResult } from '@/app/actions/customers';
+import { API } from '@/lib/adminApi';
+import { CustomersSkeleton } from '@/components/admin/skeletons';
 import { getBkashLinkedOrder } from '@/app/actions/bkash';
 import { updateOrderStatus } from '@/app/actions/orders';
 import { playChaChing } from '@/lib/sound';
@@ -12,10 +15,6 @@ import CustomersTable, { customerKey } from '@/components/customers/CustomersTab
 import CustomerDetail from '@/components/customers/CustomerDetail';
 import OrderDetailModal from '@/components/orders/OrderDetailModal';
 import Pagination, { PAGE_SIZE } from '@/components/common/Pagination';
-
-interface Props {
-  initialPage: CustomersPageResult;
-}
 
 // একটাই কার্ডে তিনটা সংখ্যা — চিকন, যাতে নিচের তালিকার জন্য মোবাইলে বেশি জায়গা থাকে
 function SummaryStrip({ customers, orders, spent }: { customers: number; orders: number; spent: number }) {
@@ -38,9 +37,7 @@ function SummaryStrip({ customers, orders, spent }: { customers: number; orders:
 
 // legacy #page-customers — orders টেবিল থেকে গ্রুপ করা কাস্টমার তালিকা (পেজ-ভিত্তিক, ১৪টি/পেজ)।
 // 🚀 এখন সার্চ ও পেজ ভাগ সার্ভারে (ডাটাবেজের ফাংশনে) হয় — ব্রাউজারে সব কাস্টমার আসে না।
-export default function CustomersPageClient({ initialPage }: Props) {
-  const [data, setData] = useState<CustomersPageResult>(initialPage);
-  const [loading, setLoading] = useState(false);
+export default function CustomersPageClient() {
   const [page, setPage] = useState(1);
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
@@ -55,30 +52,13 @@ export default function CustomersPageClient({ initialPage }: Props) {
   showToastRef.current = showToast;
   const { ordersVersion } = useOrdersRealtime();
 
-  const paramsRef = useRef({ page, debouncedQuery });
-  paramsRef.current = { page, debouncedQuery };
+  const sp = new URLSearchParams({ page: String(page), pageSize: String(PAGE_SIZE) });
+  if (debouncedQuery) sp.set('search', debouncedQuery);
+  const key = `${API.customers}?${sp.toString()}`;
+  const { data, error, isValidating } = useSWR<CustomersPageResult>(key);
+  const loading = isValidating && !!data;
 
-  // দেরিতে আসা পুরনো রেসপন্স যেন নতুনটাকে না ঢেকে দেয়
-  const reqIdRef = useRef(0);
-
-  const load = useCallback(async (p: { page: number; debouncedQuery: string }) => {
-    const id = ++reqIdRef.current;
-    setLoading(true);
-    try {
-      const res = await getCustomersPage({ search: p.debouncedQuery, page: p.page, pageSize: PAGE_SIZE });
-      if (id !== reqIdRef.current) return;
-      setData(res);
-      // পেজ শেষ হয়ে গেলে সর্বশেষ বৈধ পেজে নামানো
-      const maxPage = Math.max(1, Math.ceil(res.total / PAGE_SIZE));
-      if (p.page > maxPage) setPage(maxPage);
-    } catch {
-      if (id === reqIdRef.current) showToastRef.current('❌ কাস্টমার লোড ব্যর্থ হয়েছে');
-    } finally {
-      if (id === reqIdRef.current) setLoading(false);
-    }
-  }, []);
-
-  // সার্চ টাইপ করার সময় প্রতি অক্ষরে সার্ভার কল না করে ৩০০ms পরে
+  // সার্চ টাইপ করার সময় প্রতি অক্ষরে কল না করে ৩০০ms পরে
   useEffect(() => {
     const t = setTimeout(() => {
       setDebouncedQuery(query);
@@ -87,22 +67,22 @@ export default function CustomersPageClient({ initialPage }: Props) {
     return () => clearTimeout(t);
   }, [query]);
 
-  // পেজ/সার্চ বদলালে সার্ভার থেকে নতুন পেজ। প্রথম মাউন্টে initialPage থাকায় স্কিপ।
-  const didMountRef = useRef(false);
+  // পেজ শেষ হয়ে গেলে সর্বশেষ বৈধ পেজে নামানো
   useEffect(() => {
-    if (!didMountRef.current) {
-      didMountRef.current = true;
-      return;
-    }
-    load({ page, debouncedQuery });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, debouncedQuery]);
+    if (!data) return;
+    const maxPage = Math.max(1, Math.ceil(data.total / PAGE_SIZE));
+    if (page > maxPage) setPage(maxPage);
+  }, [data, page]);
 
-  // নতুন অর্ডার/আপডেটের রিয়েলটাইম ইভেন্ট এলে (সার্ভার-ক্যাশ মোছার পর) বর্তমান পেজ নীরবে নতুন
+  useEffect(() => {
+    if (error && !data) showToastRef.current('❌ কাস্টমার লোড ব্যর্থ হয়েছে');
+  }, [error, data]);
+
+  // নতুন অর্ডার/আপডেটের রিয়েলটাইম ইভেন্ট এলে (সার্ভার-ক্যাশ মোছার পর) সব খোলা কাস্টমার-তালিকা নীরবে নতুন
   useEffect(() => {
     if (ordersVersion === 0) return;
-    load(paramsRef.current);
-  }, [ordersVersion, load]);
+    void mutate((k) => typeof k === 'string' && k.startsWith(API.customers + '?'));
+  }, [ordersVersion]);
 
   async function openOrder(id: string) {
     if (openingOrderId) return;
@@ -129,6 +109,8 @@ export default function CustomersPageClient({ initialPage }: Props) {
       showToastRef.current('❌ ' + (res.message || 'স্ট্যাটাস আপডেট ব্যর্থ হয়েছে'));
     }
   }
+
+  if (!data) return <CustomersSkeleton />;
 
   const paginated = data.rows;
   const totalFiltered = data.total;
