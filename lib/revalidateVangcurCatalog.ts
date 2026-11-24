@@ -10,6 +10,11 @@
 // "প্রোডাক্ট সাইটে আসছে না" হলে কারণ জানার উপায় ছিল না। এখন প্রতিবার ফলাফল Vercel
 // Function Logs-এ `[revalidate-catalog]` প্রিফিক্সে লেখা হয় (Vercel → Mehediadmin প্রজেক্ট → Logs)।
 //
+// 🆕 ছোট পার্জ: প্রোডাক্ট-সেভগুলো এখন "কোন প্রোডাক্ট, কী বদলাল" (ProductChange) জানিয়ে revalidateVangcurCatalog(change) ডাকে;
+// সেগুলো জমে থাকে (admin_sync_status, key='catalog_pending_changes') আর "প্রকাশ করুন"-এ লাইভ সাইটকে একসাথে
+// `{ changes: [...] }` পাঠানো হয় — সাইট তখন শুধু যা বদলেছে তাই মোছে (১,০০০ পেজের বদলে ক-টা)।
+// আর্গুমেন্ট ছাড়া ডাকলে (ক্যাটাগরি/হিরো/অফার/ক্রম-বদল/কালার-লিংক ইত্যাদি) বা জমানো তথ্য না থাকলে আগের মতোই `{}` — পুরো পার্জ।
+//
 // প্রয়োজনীয় env (Mehediadmin-এ): VANGCUR_SITE_URL (যেমন https://vangcur.com — যে ঠিকানা
 // আসলে সাইট সার্ভ করে, রিডাইরেক্ট হয় এমন ঠিকানা নয়) ও GUIDE_REVALIDATE_SECRET_KEY
 // (Vangcur-এর একই নামের env-এর সাথে হুবহু এক হতে হবে)।
@@ -33,6 +38,7 @@ const MAX_REDIRECT_HOPS = 2;
 async function attempt(
   url: string,
   secret: string,
+  body: string,
   hop = 0,
 ): Promise<{ ok: boolean; status?: number; note?: string; retry: boolean }> {
   const controller = new AbortController();
@@ -41,7 +47,7 @@ async function attempt(
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-revalidate-secret': secret },
-      body: '{}',
+      body,
       cache: 'no-store',
       // রিডাইরেক্ট নিজে অনুসরণ করা হয় (নিচে) — ব্রাউজার-স্টাইল স্বয়ংক্রিয় অনুসরণে ৩০১/৩০২-এ POST চুপচাপ
       // GET হয়ে যায় ও রিভ্যালিডেশন চলে না; ৩০৭/৩০৮-এ মেথড ঠিক থাকে। তাই আমরা নিজেরাই POST সহ পুনরায় পাঠাই।
@@ -62,7 +68,7 @@ async function attempt(
       const samePath = next && next.pathname.replace(/\/$/, '') === new URL(url).pathname.replace(/\/$/, '');
       if (next && next.protocol === 'https:' && samePath && hop < MAX_REDIRECT_HOPS) {
         console.warn(`[revalidate-catalog] ↪ রিডাইরেক্ট অনুসরণ: ${url} → ${next.toString()} (VANGCUR_SITE_URL-এ চূড়ান্ত ঠিকানা দিলে এই ধাপ লাগে না)`);
-        return attempt(next.toString(), secret, hop + 1);
+        return attempt(next.toString(), secret, body, hop + 1);
       }
       return {
         ok: false,
@@ -111,6 +117,118 @@ async function recordStatus(ok: boolean, message: string): Promise<void> {
   }
 }
 
+// ── ছোট পার্জের জন্য পেন্ডিং বদলের তালিকা ──────────────────────────────────────────────
+// লাইভ সাইটের /api/revalidate-catalog-এর changeType-এর সাথে হুবহু মিল থাকতে হবে (cloud-vangcur: lib/catalogPurge.ts)।
+export type ProductChangeType = 'price' | 'badge' | 'stock' | 'content' | 'display' | 'created' | 'deleted';
+
+export interface ProductChange {
+  productId: number | string;
+  changeType: ProductChangeType;
+  /** নাম বদলালে/ডিলিটে আগের নাম — আগের স্লাগের লাইভ পেজও মুছতে */
+  previousName?: string;
+}
+
+export const CATALOG_PENDING_CHANGES_KEY = 'catalog_pending_changes';
+
+// লাইভ সাইট এক কলে সর্বোচ্চ ২০০ বদল নেয় (বেশি হলে পুরো-পার্জ) — এর কাছাকাছি গেলে আলাদা না রেখে সরাসরি "পুরো" চিহ্নিত
+const MAX_TRACKED_PRODUCTS = 150;
+const MAX_CHANGES_PER_CALL = 200;
+
+interface PendingState {
+  v: 1;
+  /** true = অন্তত একটা বদল আছে যা আলাদা করে বলা যায় না (ক্যাটাগরি, হিরো, ক্রম...) → প্রকাশে পুরো পার্জ */
+  full: boolean;
+  /** productId → { t: বদলের ধরনগুলো, prev: আগের নাম } */
+  items: Record<string, { t: ProductChangeType[]; prev?: string }>;
+}
+
+const EMPTY_STATE: PendingState = { v: 1, full: false, items: {} };
+
+function parseState(raw: unknown): PendingState | null {
+  if (typeof raw !== 'string' || !raw) return null;
+  try {
+    const j = JSON.parse(raw) as Partial<PendingState>;
+    if (!j || j.v !== 1 || typeof j.full !== 'boolean' || !j.items || typeof j.items !== 'object') return null;
+    return { v: 1, full: j.full, items: j.items as PendingState['items'] };
+  } catch {
+    return null;
+  }
+}
+
+async function readPendingState(): Promise<PendingState | null> {
+  try {
+    const supabase = createServiceRoleClient();
+    const { data, error } = await supabase
+      .from('admin_sync_status')
+      .select('message')
+      .eq('key', CATALOG_PENDING_CHANGES_KEY)
+      .maybeSingle();
+    if (error || !data) return null;
+    return parseState(data.message);
+  } catch {
+    return null;
+  }
+}
+
+async function writePendingState(state: PendingState): Promise<void> {
+  try {
+    const supabase = createServiceRoleClient();
+    await supabase
+      .from('admin_sync_status')
+      .upsert(
+        { key: CATALOG_PENDING_CHANGES_KEY, ok: true, message: JSON.stringify(state), updated_at: new Date().toISOString() },
+        { onConflict: 'key' },
+      );
+  } catch {
+    // লেখা ব্যর্থ হলে পরের প্রকাশে "জমানো তথ্য নেই" ধরে পুরো পার্জ হবে — নিরাপদ দিকেই ব্যর্থ
+  }
+}
+
+/** বদল জমা রাখে। change না দিলে "পুরো পার্জ লাগবে" চিহ্নিত হয় (আগের আচরণ)। কখনো throw করে না। */
+async function recordChange(change?: ProductChange | ProductChange[]): Promise<void> {
+  const existing = await readPendingState();
+  // জমানো-তথ্য নেই অথচ পেন্ডিং গণনা আছে = এই আপডেটের আগের সেভগুলো (কী বদলেছিল জানা নেই) → প্রকাশে পুরো পার্জই নিরাপদ
+  const hadUntracked = !existing && (await getPendingCount()) > 0;
+  const current = existing ?? { ...EMPTY_STATE, items: {} };
+  if (hadUntracked) current.full = true;
+  const list = change === undefined ? null : Array.isArray(change) ? change : [change];
+  if (!list) {
+    current.full = true;
+  } else {
+    for (const c of list) {
+      const id = String(c.productId);
+      const item = current.items[id] ?? { t: [] };
+      if (!item.t.includes(c.changeType)) item.t.push(c.changeType);
+      // প্রথম "আগের নাম"-ই রাখি (একাধিক নাম-বদলে আসল পুরনো নামটাই দরকার)
+      if (c.previousName && item.prev === undefined) item.prev = c.previousName;
+      current.items[id] = item;
+    }
+    if (Object.keys(current.items).length > MAX_TRACKED_PRODUCTS) {
+      current.full = true;
+      current.items = {};
+    }
+  }
+  await writePendingState(current);
+}
+
+/** জমানো তথ্য → লাইভ সাইটে পাঠানোর বডি। `null` = পুরো পার্জ (`{}` পাঠাও) */
+function buildChangesBody(state: PendingState | null, pendingCount: number): { body: string; sent: PendingState | null } {
+  // জমানো তথ্য নেই কিন্তু পেন্ডিং গণনা আছে (এই আপডেটের আগের সেভ) বা "পুরো" চিহ্নিত → পুরো পার্জ
+  if (!state || state.full || !Object.keys(state.items).length) {
+    return { body: '{}', sent: null };
+  }
+  if (pendingCount > 0 && pendingCount < Object.keys(state.items).length) {
+    // গণনা কম, তালিকা বেশি — অসঙ্গতি; সন্দেহে পুরো পার্জ
+    return { body: '{}', sent: null };
+  }
+  const changes: ProductChange[] = [];
+  for (const [id, item] of Object.entries(state.items)) {
+    for (const t of item.t) changes.push({ productId: id, changeType: t, ...(item.prev !== undefined ? { previousName: item.prev } : {}) });
+  }
+  if (!changes.length || changes.length > MAX_CHANGES_PER_CALL) return { body: '{}', sent: null };
+  return { body: JSON.stringify({ changes }), sent: state };
+}
+
 // 🚀 "এখনই প্রকাশ করুন" বাটন এটা ডাকে: লাইভ সাইটের /api/revalidate-catalog একবার হিট করে (ওই এন্ডপয়েন্ট
 // ISR ও Cloudflare এজ ক্যাশ দুটোই মোছে)। সফল হলে পেন্ডিং গণনা ০ হয়ে যায়।
 export async function publishCatalogNow(): Promise<CatalogSyncResult> {
@@ -128,20 +246,24 @@ export async function publishCatalogNow(): Promise<CatalogSyncResult> {
 
   const url = `${base.replace(/\/$/, '')}/api/revalidate-catalog`;
 
-  let result = await attempt(url, secret);
+  // জমানো বদল থেকে বডি বানাই; পুরো-পার্জ লাগলে বডি `{}` (পুরনো আচরণ)
+  const state = await readPendingState();
+  const { body, sent } = buildChangesBody(state, await getPendingCount());
+
+  let result = await attempt(url, secret, body);
   if (!result.ok && result.retry) {
     // ৪২৯-এ সাথে সাথে আবার পাঠালে একই উইন্ডোতে আবার রেট-লিমিট ছোঁয়ার সম্ভাবনা বেশি —
     // একটু থেমে পাঠানো (৫xx/নেটওয়ার্ক ত্রুটিতে সাথে সাথেই রিট্রাই, আগের মতোই)
     if (result.status === 429) {
       await new Promise((resolve) => setTimeout(resolve, 1500));
     }
-    result = await attempt(url, secret); // একবারই রিট্রাই
+    result = await attempt(url, secret, body); // একবারই রিট্রাই
   }
 
   if (result.ok) {
-    console.log(`[revalidate-catalog] ✅ লাইভ সাইটের ক্যাশ রিফ্রেশ হয়েছে (${url} → ${result.status})`);
+    console.log(`[revalidate-catalog] ✅ লাইভ সাইটের ক্যাশ রিফ্রেশ হয়েছে (${url} → ${result.status}, ${sent ? 'ছোট পার্জ' : 'পুরো পার্জ'})`);
     await recordStatus(true, 'ঠিক আছে');
-    await setPendingCount(0);
+    await clearPublished(sent);
     return { ok: true, message: 'ঠিক আছে' };
   }
 
@@ -190,10 +312,33 @@ async function setPendingCount(n: number): Promise<void> {
 // ✏️ প্রতিটা প্রোডাক্ট/ক্যাটাগরি/হিরো/অফার সেভের পর আগের মতোই এটা ডাকা হয় (কলার বদলাইনি)।
 // এখন এটা লাইভ সাইট ডাকে না — তাতে প্রতি সেভে পুরো সাইটের ক্যাশ মুছে KV লেখা বাড়ত।
 // শুধু অ্যাডমিনের নিজের ক্যাশ মুছে "পেন্ডিং পরিবর্তন" ১ বাড়ায়; লাইভে পাঠায় publishCatalogNow()।
-export async function revalidateVangcurCatalog(): Promise<CatalogSyncResult> {
+/**
+ * প্রকাশ সফল হলে পাঠানো বদলগুলো সরায়। পাঠানোর ফাঁকে নতুন সেভ জমে থাকলে সেগুলো রাখে (পেন্ডিং গণনাও সেই অনুযায়ী) —
+ * `sent === null` (পুরো পার্জ গেছে) হলে সবই সরে, শুধু প্রকাশের মধ্যে নতুন-জমা "full" বা আইটেম থাকলে সেটা বাঁচাতে নিচের মিল দেখা হয়।
+ */
+async function clearPublished(sent: PendingState | null): Promise<void> {
+  const now = await readPendingState();
+  if (!sent || !now) {
+    // পুরো পার্জ গেছে → সব পরিষ্কার (আগের আচরণ)
+    await writePendingState({ ...EMPTY_STATE, items: {} });
+    await setPendingCount(0);
+    return;
+  }
+  const remaining: PendingState = { v: 1, full: now.full, items: {} };
+  for (const [id, item] of Object.entries(now.items)) {
+    const sentItem = sent.items[id];
+    const leftover = sentItem ? item.t.filter((t) => !sentItem.t.includes(t)) : item.t;
+    if (leftover.length) remaining.items[id] = { t: leftover, ...(item.prev !== undefined ? { prev: item.prev } : {}) };
+  }
+  await writePendingState(remaining);
+  await setPendingCount(remaining.full ? 1 : Object.keys(remaining.items).length);
+}
+
+export async function revalidateVangcurCatalog(change?: ProductChange | ProductChange[]): Promise<CatalogSyncResult> {
   // প্রোডাক্ট/স্টক/প্রফিট সেভের পর অ্যাডমিনের নিজের ক্যাশও (ড্যাশবোর্ডের কম-স্টক, প্রফিট) মুছে ফেলি —
   // এটা প্রতিটা প্রোডাক্ট-রাইটের পরে ডাকা হয়, তাই এক জায়গাতেই সব কভার হয়
   invalidateProductsData();
+  await recordChange(change);
   await setPendingCount((await getPendingCount()) + 1);
   return { ok: true, message: 'পেন্ডিং' };
 }
