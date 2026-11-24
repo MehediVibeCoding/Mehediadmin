@@ -4,6 +4,7 @@ import { randomUUID } from 'crypto';
 import { revalidatePath } from 'next/cache';
 import { after } from 'next/server';
 import { revalidateVangcurCatalog } from '@/lib/revalidateVangcurCatalog';
+import { classifyProductChange } from '@/lib/productChangeKinds';
 import { createServiceRoleClient } from '@/lib/supabase/server';
 import { sanitizeInput, sanitizeInputArray, isValidPositiveIntId } from '@/lib/security';
 import { validateImageUpload } from '@/lib/uploadValidation';
@@ -425,7 +426,7 @@ export async function createProduct(
   // ৪ সেকেন্ড (+ ব্যর্থ হলে আরও ৪ সেকেন্ড রিট্রাই) আটকে থাকত। after() দিয়ে
   // রেসপন্সের পরে ব্যাকগ্রাউন্ডে পাঠানো হচ্ছে — অ্যাডমিন সাথে সাথে পরের কাজে
   // যেতে পারবে, লাইভ সাইটের ক্যাশ তাও কয়েক সেকেন্ডের মধ্যেই রিফ্রেশ হবে।
-  after(() => { revalidateVangcurCatalog(); });
+  after(() => { revalidateVangcurCatalog({ productId: data.id, changeType: 'created' }); });
   return { status: 'ok', product: { ...data, unit_profit: unitProfit } as Product };
 }
 
@@ -474,7 +475,8 @@ export async function updateProduct(id: number, input: ProductFormInput): Promis
   };
 
   // 📣 Recovery Hub: এডিট ফর্ম থেকেও স্টক ০ → বেশি করা যায় — আগের স্টকটা আগে পড়ে রাখি
-  const { data: stockBefore } = await supabase.from(TABLE).select('stock').eq('id', id).maybeSingle();
+  // (একই পড়ায় পুরো সারি আনা হয় — লাইভ সাইটকে "কী বদলাল" জানাতে নিচে আগের-পরে তুলনা হয়)
+  const { data: stockBefore } = await supabase.from(TABLE).select('*').eq('id', id).maybeSingle();
   const previousStock = stockBefore && Number.isFinite(Number(stockBefore.stock)) ? Number(stockBefore.stock) : null;
 
   let { data, error } = await supabase.from(TABLE).update({ ...row, collections: cleanCollections(input) }).eq('id', id).select().single();
@@ -496,7 +498,18 @@ export async function updateProduct(id: number, input: ProductFormInput): Promis
   // ৪ সেকেন্ড (+ ব্যর্থ হলে আরও ৪ সেকেন্ড রিট্রাই) আটকে থাকত। after() দিয়ে
   // রেসপন্সের পরে ব্যাকগ্রাউন্ডে পাঠানো হচ্ছে — অ্যাডমিন সাথে সাথে পরের কাজে
   // যেতে পারবে, লাইভ সাইটের ক্যাশ তাও কয়েক সেকেন্ডের মধ্যেই রিফ্রেশ হবে।
-  after(() => { revalidateVangcurCatalog(); });
+  // লাইভ সাইটকে জানানো: কী বদলাল। আগের সারি না পেলে বা অচেনা ফিল্ড বদলালে আর্গুমেন্ট ছাড়া = পুরো পার্জ (আগের আচরণ)।
+  after(() => {
+    if (!stockBefore) { revalidateVangcurCatalog(); return; }
+    const kinds = classifyProductChange(stockBefore as Record<string, unknown>, {
+      ...row,
+      collections: cleanCollections(input),
+    });
+    if (kinds.unknown.length) { revalidateVangcurCatalog(); return; }
+    const types = kinds.types.length ? kinds.types : (['content'] as const);
+    const prev = kinds.nameChanged && typeof stockBefore.name === 'string' ? stockBefore.name : undefined;
+    revalidateVangcurCatalog(types.map((t) => ({ productId: id, changeType: t, ...(prev !== undefined ? { previousName: prev } : {}) })));
+  });
   return { status: 'ok', product: { ...data, unit_profit: unitProfit } as Product };
 }
 
@@ -572,6 +585,9 @@ export async function deleteProduct(id: number): Promise<{ ok: boolean; message?
   await requireAdmin();
   if (!isValidPositiveIntId(id)) return { ok: false, message: 'প্রোডাক্ট আইডি সঠিক নয়' };
   const supabase = createServiceRoleClient();
+  // লাইভ সাইটের আগের-স্লাগের পেজ মুছতে (ডিলিটের পর নাম আর পাওয়া যাবে না)
+  const { data: nameRow } = await supabase.from(TABLE).select('name').eq('id', id).maybeSingle();
+  const deletedName = typeof nameRow?.name === 'string' ? nameRow.name : undefined;
   // ডিলিটের পর আর এগুলো জানার উপায় থাকবে না, অথচ নিচে রিভ্যালিডেশনের জন্য দরকার
   const { data: linkedPages } = await supabase
     .from(GUIDE_TABLE)
@@ -600,7 +616,7 @@ export async function deleteProduct(id: number): Promise<{ ok: boolean; message?
   // ৪ সেকেন্ড (+ ব্যর্থ হলে আরও ৪ সেকেন্ড রিট্রাই) আটকে থাকত। after() দিয়ে
   // রেসপন্সের পরে ব্যাকগ্রাউন্ডে পাঠানো হচ্ছে — অ্যাডমিন সাথে সাথে পরের কাজে
   // যেতে পারবে, লাইভ সাইটের ক্যাশ তাও কয়েক সেকেন্ডের মধ্যেই রিফ্রেশ হবে।
-  after(() => { revalidateVangcurCatalog(); });
+  after(() => { revalidateVangcurCatalog({ productId: id, changeType: 'deleted', ...(deletedName !== undefined ? { previousName: deletedName } : {}) }); });
 
   // ডিলিট হওয়া সাব পেজগুলোর লাইভ URL রিভ্যালিডেট করা — best-effort, ব্যর্থ হলেও প্রোডাক্ট
   // ডিলিট আটকাবে না (revalidateGuidePage নিজেই ৫ সেকেন্ড টাইমআউট + সাইলেন্ট ফেইল হ্যান্ডল করে)
@@ -685,7 +701,7 @@ export async function updateStock(id: number, stock: number): Promise<{ ok: bool
   // ৪ সেকেন্ড (+ ব্যর্থ হলে আরও ৪ সেকেন্ড রিট্রাই) আটকে থাকত। after() দিয়ে
   // রেসপন্সের পরে ব্যাকগ্রাউন্ডে পাঠানো হচ্ছে — অ্যাডমিন সাথে সাথে পরের কাজে
   // যেতে পারবে, লাইভ সাইটের ক্যাশ তাও কয়েক সেকেন্ডের মধ্যেই রিফ্রেশ হবে।
-  after(() => { revalidateVangcurCatalog(); });
+  after(() => { revalidateVangcurCatalog({ productId: id, changeType: 'stock' }); });
   return { ok: true };
 }
 
@@ -704,7 +720,7 @@ export async function updateBadge(id: number, badge: string): Promise<{ ok: bool
   // ৪ সেকেন্ড (+ ব্যর্থ হলে আরও ৪ সেকেন্ড রিট্রাই) আটকে থাকত। after() দিয়ে
   // রেসপন্সের পরে ব্যাকগ্রাউন্ডে পাঠানো হচ্ছে — অ্যাডমিন সাথে সাথে পরের কাজে
   // যেতে পারবে, লাইভ সাইটের ক্যাশ তাও কয়েক সেকেন্ডের মধ্যেই রিফ্রেশ হবে।
-  after(() => { revalidateVangcurCatalog(); });
+  after(() => { revalidateVangcurCatalog({ productId: id, changeType: 'badge' }); });
   return { ok: true };
 }
 
