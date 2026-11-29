@@ -5,14 +5,15 @@ import { createServiceRoleClient } from '@/lib/supabase/server';
 import { requireAdmin } from '@/lib/auth-guard';
 import { mapOrderRow, isDiamondByDeliveredCount, ORDER_STATUS_ORDER } from '@/lib/orders';
 import { syncConfirmedOrderToSheet } from '@/lib/googleSheet';
+import { autoPushConfirmedOrder } from '@/lib/uddoogOrders';
 import { attachOrderRisk, applyOrderRiskRows, type OrderRiskRow } from '@/lib/orderRisk';
 import { invalidateOrdersData } from '@/lib/adminCache';
 import { isValidUuid } from '@/lib/security';
 import type { Order, OrderStatus } from '@/types';
 
-// ══════════════════════════════════════════════════════════════
+// ════════════════════════════════════════════════════════════════
 //  READ
-// ══════════════════════════════════════════════════════════════
+// ════════════════════════════════════════════════════════════════
 
 // 🔒 A9 ফিক্স — legacy getOrdersAsync()-এর সমতুল্য listOrders() (সব অর্ডার
 // select('*'), ১ লাখ সারি পর্যন্ত) এখানে ছিল কিন্তু কোথাও থেকে ডাকা হতো না
@@ -183,8 +184,8 @@ let rpcDisabledUntil = 0;
 
 // ভেতরের আসল কুয়েরি — cookies/requireAdmin ছাড়া। এক্সপোর্টেড listOrdersPage আগে requireAdmin() ডেকে তবেই এটা ডাকে।
 //
-// 🧹 আগে এখানে unstable_cache (১২০ সেকেন্ড, ORDERS_TAG) ছিল। সরানো হলো: এক কলের RPC যথেষ্ট দ্রুত, আর ক্যাশের
-// জন্য ইনভ্যালিডেশন-নাচ (রিয়েলটাইম → ক্যাশ-মোছা অ্যাকশন → রিফ্রেশ) নতুন অর্ডার দেখাতে সেকেন্ড দেরি করাত এবং
+// 🧹 আগে এখানে unstable_cache (১২০ সেকেন্ড, ORDERS_TAG) ছিল। সরানো হলো: এক কলের RPC যথেষ্ট দ্রুত, আর ক্যশের
+// জন্য ইনভ্যালিডেশন-নাচ (রিয়েলটাইম → ক্যশ-মোছা অ্যাকশন → রিফ্রেশ) নতুন অর্ডার দেখাতে সেকেন্ড দেরি করাত ও
 // রেসে পুরনো ডাটা ফেরত দিতে পারত। এখন সবসময় সরাসরি, সতেজ ডাটা।
 async function fetchOrdersPage(params: OrdersPageParams): Promise<OrdersPageResult> {
   if (Date.now() >= rpcDisabledUntil) {
@@ -211,9 +212,9 @@ export async function listOrdersPage(params: OrdersPageParams): Promise<OrdersPa
   return fetchOrdersPage(normalized);
 }
 
-// ══════════════════════════════════════════════════════════════
+// ════════════════════════════════════════════════════════════════
 //  WRITE
-// ══════════════════════════════════════════════════════════════
+// ════════════════════════════════════════════════════════════════
 
 export interface OrderActionResult {
   status: 'ok' | 'error';
@@ -226,10 +227,10 @@ export interface OrderActionResult {
 // দুটো স্ট্যাটাসকেই এখন একই নিয়মে (idempotent) স্টক-রিস্টোর ট্রিগার করে।
 const STOCK_RESTORED_STATUSES: OrderStatus[] = ['rejected', 'cancelled'];
 
-// ⚠️ ক্রিটিকাল ফিক্স — স্টক রিস্টোর অন রিজেক্ট/ক্যান্সেল, আর রি-কনফার্মে
+// ⚠️ ক্রিটিক্যাল ফিক্স — স্টক রিস্টোর অন রিজেক্ট/ক্যান্সেল, আর রি-কনফার্মে
 // আবার কমানো (fail-closed, অপর্যাপ্ত হলে ব্লক) — এই পুরো লজিক এখন
 // Supabase-এর admin_transition_order_status() DB ফাংশনে (দেখো নিচের
-// updateOrderStatus) — আগে এখানে দুটো আলাদা JS হেল্পার ফাংশন
+// updateOrderStatus) — আগে এখানে দুটো আলাদা JS হেলপার ফাংশন
 // (restoreStockForItems/decrementStockForItems) এই কাজ করত, কিন্তু
 // status-পড়া ও status-লেখার মাঝে row-lock না থাকায় রেস কন্ডিশন ছিল
 // (A6 দ্রষ্টব্য) — DB ফাংশনে সরানোর পর সেগুলো অপ্রয়োজনীয় হয়ে গেছে, সরিয়ে
@@ -238,7 +239,7 @@ const STOCK_RESTORED_STATUSES: OrderStatus[] = ['rejected', 'cancelled'];
 // 🔒 A6 ফিক্স — আগে এখানে তিনটা আলাদা ধাপ (status পড়া → restore/decrement RPC
 // → status UPDATE) আলাদা আলাদা রাউন্ড-ট্রিপে হতো, মাঝে কোনো row-lock ছিল না।
 // দুই ট্যাব/ডাবল-ক্লিকে দুটো রিকোয়েস্টই একসাথে প্রথম ধাপে একই পুরনো status
-// পড়ে ফেলতে পারত, ফলে দুটোই স্টক restore/decrement চালিয়ে স্টক ডাবল-কাউন্ট
+// পড়ে ফেলতে পারত, ফলে দুটোই স্টক restore/decrement চালাত আর স্টক ডাবল-কাউন্ট
 // হতো। এখন পুরো ট্রানজিশন একটা একক DB ফাংশনে (admin_transition_order_status,
 // `SELECT ... FOR UPDATE` দিয়ে order row লক করে) — কনকারেন্ট কল সিরিয়ালাইজড,
 // আর স্টক-ফাংশন exception দিলে (অপর্যাপ্ত স্টক) পুরো ট্রানজ্যাকশন rollback
@@ -276,7 +277,7 @@ export async function updateOrderStatus(id: string, status: OrderStatus): Promis
         : 'স্ট্যাটাস বদলাতে ব্যর্থ (' + error.message + ')',
     };
   }
-  void data; // { ok, previous_status } — এখানে ব্যবহার হচ্ছে না, শুধু error-ই চেক করা হচ্ছে
+  void data; // { ok, previous_status } — এখানে ব্যবহার হচ্ছে না, শুধু error-ই চেক হচ্ছে
 
   // legacy setOrderStatus()-এর addConfirmed sync — status 'confirmed' হলেই
   // ট্রিগার হয় (bulkUpdateOrderStatus-এ হয় না, legacy-তেও হতো না)। `after()`
@@ -287,6 +288,10 @@ export async function updateOrderStatus(id: string, status: OrderStatus): Promis
     after(async () => {
       const { data } = await supabase.from('orders').select('*').eq('id', id).single();
       if (data) await syncConfirmedOrderToSheet(mapOrderRow(data));
+    });
+    // Uddoog: সুইচ (orders_enabled) চালু থাকলে পাঠায়, বন্ধ (ডিফল্ট) থাকলে কিছুই করে না। আলাদা after() — শীট-সিঙ্কের সাথে জড়িত নয়।
+    after(async () => {
+      await autoPushConfirmedOrder(id);
     });
   }
 
@@ -299,8 +304,8 @@ export async function updateOrderStatus(id: string, status: OrderStatus): Promis
   // (lib/adminCache.ts, unstable_cache + ADMIN_CACHE_SECONDS=120s)
   // ব্যবহার করে — তাই invalidateOrdersData() একাই যথেষ্ট: ডাটা সর্বোচ্চ
   // ~২ মিনিট পুরনো থাকতে পারে, কিন্তু Router Cache অক্ষত থাকায় পেজ
-  // সুইচে কোনো স্কেলেটন ফ্ল্যাশ হয় না। অর্ডার-তালিকা সার্ভারে ক্যাশ হয় না (এক-কলের RPC), আর
-  // বর্তমান ট্যাব নিজেই status বদলের পর SWR ক্যাশ আপডেট ও রিভ্যালিডেট করে (OrdersPageClient.tsx),
+  // সুইচে কোনো স্কেলেটন ফ্ল্যাশ হয় না। অর্ডার-তালিকা সার্ভারে ক্যশ হয় না (এক-কলের RPC), আর
+  // বর্তমান ট্যাব নিজেই status বদলের পর SWR ক্যশ আপডেট ও রিভ্যালিডেট করে (OrdersPageClient.tsx),
   // তাই তাৎক্ষণিক ফিডব্যাকও মিস হয় না।
   invalidateOrdersData();
 
@@ -340,7 +345,7 @@ export async function bulkUpdateOrderStatus(
   // পড়া, (২) প্রতিটার জন্য আলাদা করে restore/decrement, (৩) সবশেষে একটা
   // ব্যাচ UPDATE — এই ক্রমে হতো। ধাপ (১)-এর read আর ধাপ (৩)-এর write-এর
   // মাঝে অনেকটা সময় থাকায় কনকারেন্ট রিকোয়েস্ট (যেমন কেউ একই মুহূর্তে একই
-  // অর্ডার একা একা status বদলালে) race তৈরি করতে পারত — single-এর মতোই।
+  // অর্ডারের একা একা status বদলালে) race তৈরি করতে পারত — single-এর মতোই।
   // এখন প্রতিটা অর্ডারের জন্য আলাদাভাবে admin_transition_order_status()
   // কল হয় (প্রতিটা নিজের মধ্যে atomic ও row-locked) — একটা ব্যর্থ হলে
   // (যেমন অপর্যাপ্ত স্টক) শুধু সেটাই বাদ পড়ে, বাকিগুলো চলতে থাকে।
