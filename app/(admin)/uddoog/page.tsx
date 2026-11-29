@@ -1,5 +1,5 @@
 import PageHeader from '@/components/admin/PageHeader';
-import UddoogClient from '@/components/uddoog/UddoogClient';
+import UddoogShell from '@/components/uddoog/UddoogShell';
 import { getUddoogOverview } from '@/app/actions/uddoog';
 
 // ইমপোর্টে ছবি নামানো/আপলোডে সময় লাগে — Vercel ফাংশনের সীমা বাড়ানো (Hobby প্ল্যানে সর্বোচ্চ ৬০ সেকেন্ড)
@@ -20,7 +20,7 @@ export default async function UddoogPage() {
         title="Uddoog ড্রপশিপিং"
         subtitle="প্রোডাক্ট লিস্টিং আনা ও স্টক মেলানো"
       />
-      <UddoogClient initial={overview} />
+      <UddoogShell initial={overview} />
     </div>
   );
 }
