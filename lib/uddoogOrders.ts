@@ -101,7 +101,7 @@ export async function prepareUddoogPayload(order: OrderRow): Promise<PreparedOrd
     }
     const min = cat && cat.min_price !== null && cat.min_price !== undefined ? Number(cat.min_price) : null;
     const max = cat && cat.max_price !== null && cat.max_price !== undefined ? Number(cat.max_price) : null;
-    let price: number | undefined = it.price > 0 ? it.price : undefined;
+    const price: number | undefined = it.price > 0 ? it.price : undefined;
     if (price !== undefined && ((min !== null && min > 0 && price < min) || (max !== null && max > 0 && price > max))) {
       throw new Error(`"${it.name}"-এর দাম ৳${price}, কিন্তু Uddoog-এ অনুমোদিত সীমা ৳${min ?? '?'}–৳${max ?? '?'} — আগে দাম ঠিক করুন`);
     }

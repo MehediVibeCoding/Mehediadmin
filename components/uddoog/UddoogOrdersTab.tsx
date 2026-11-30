@@ -202,7 +202,7 @@ function OrderCard({ r, enabled, onChanged, toast }: { r: UddoogOrderRowView; en
             )}
             {link.error && <div className="font-semibold text-danger">{link.error}</div>}
             {link.state === 'uncertain' && (
-              <div className="text-amber-800">উত্তর পাওয়া যায়নি — অর্ডার Uddoog-এ তৈরি হয়ে থাকতে পারে। Uddoog প্যানেলে দেখুন; থাকলে নম্বরটা নিচে লিখে জোড়া দিন, না থাকলে "জোড়া খুলুন" চাপুন।</div>
+              <div className="text-amber-800">উত্তর পাওয়া যায়নি — অর্ডার Uddoog-এ তৈরি হয়ে থাকতে পারে। Uddoog প্যানেলে দেখুন; থাকলে নম্বরটা নিচে লিখে জোড়া দিন, না থাকলে &quot;জোড়া খুলুন&quot; চাপুন।</div>
             )}
             {closedButSent && <div className="font-semibold text-danger">এই অর্ডার এখানে বাতিল/রিজেক্ট, কিন্তু Uddoog-এ আছে — Uddoog প্যানেল থেকে বাতিল করুন।</div>}
           </div>
