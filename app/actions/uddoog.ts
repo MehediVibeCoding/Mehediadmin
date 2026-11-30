@@ -420,22 +420,34 @@ export async function listUddoogImportable(params: { search?: string; page?: num
 }
 
 // ছবি নামানো — শুধু https, ৮ MB সীমা, ১২ সেকেন্ড টাইমআউট; ধরন magic bytes দেখে ঠিক করা হয়
-async function downloadAsImageFile(url: string, fileName: string): Promise<File | null> {
+// ব্যর্থ হলে কারণও ফেরত দেয় (ইমপোর্টের হলুদ বক্সে দেখানোর জন্য) — কোনো গোপন তথ্য কারণে থাকে না।
+// ব্রাউজারের মতো User-Agent/Referer পাঠানো হয়, কারণ হোস্টিং অনেক সময় সার্ভার-টু-সার্ভার অনুরোধ আটকে দেয়।
+async function downloadAsImageFile(url: string, fileName: string): Promise<{ file: File | null; reason?: string }> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 12000);
   try {
-    const res = await fetch(url, { signal: ctrl.signal, cache: 'no-store' });
-    if (!res.ok) return null;
+    const res = await fetch(url, {
+      signal: ctrl.signal,
+      cache: 'no-store',
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+        Accept: 'image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8,*/*;q=0.5',
+        Referer: 'https://dropshop.com.bd/',
+      },
+    });
+    if (!res.ok) return { file: null, reason: `ডাউনলোড HTTP ${res.status}` };
     const buf = new Uint8Array(await res.arrayBuffer());
-    if (buf.length === 0 || buf.length > MAX_UPLOAD_BYTES) return null;
+    if (buf.length === 0) return { file: null, reason: 'ছবির ফাইল খালি' };
+    if (buf.length > MAX_UPLOAD_BYTES) return { file: null, reason: 'ছবি অনেক বড়' };
     let type = '';
     if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) type = 'image/jpeg';
     else if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) type = 'image/png';
     else if (buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46 && buf[8] === 0x57 && buf[9] === 0x45 && buf[10] === 0x42 && buf[11] === 0x50) type = 'image/webp';
-    if (!type) return null;
-    return new File([buf], fileName, { type });
-  } catch {
-    return null;
+    if (!type) return { file: null, reason: 'ছবির ধরন jpg/png/webp নয়' };
+    return { file: new File([buf], fileName, { type }) };
+  } catch (e) {
+    const aborted = e instanceof Error && e.name === 'AbortError';
+    return { file: null, reason: aborted ? 'ডাউনলোড টাইমআউট' : 'ডাউনলোডে সংযোগ ব্যর্থ' };
   } finally {
     clearTimeout(timer);
   }
@@ -490,19 +502,31 @@ export async function importUddoogProduct(uddoogProductId: string, categoryId: s
       if (full && !urls.includes(full)) urls.push(full);
     }
     const wanted = urls.slice(0, 6);
+    const failReasons: string[] = [];
     const uploaded = await Promise.all(
       wanted.map(async (u, i) => {
-        const file = await downloadAsImageFile(u, `img-${i}`);
-        if (!file) return null;
-        const v = await validateImageUpload(file);
-        if (!v.ok || !v.ext) return null;
-        const r = await uploadToR2(file, IMAGE_PREFIX, v.ext, name);
-        return r.ok && r.url ? r.url : null;
+        const dl = await downloadAsImageFile(u, `img-${i}`);
+        if (!dl.file) {
+          failReasons.push(dl.reason || 'ডাউনলোড ব্যর্থ');
+          return null;
+        }
+        const v = await validateImageUpload(dl.file);
+        if (!v.ok || !v.ext) {
+          failReasons.push('ছবি যাচাই ব্যর্থ');
+          return null;
+        }
+        const r = await uploadToR2(dl.file, IMAGE_PREFIX, v.ext, name);
+        if (!(r.ok && r.url)) {
+          failReasons.push('R2 আপলোড ব্যর্থ' + (r.message ? ` (${String(r.message).slice(0, 120)})` : ''));
+          return null;
+        }
+        return r.url;
       })
     );
     const imgs = uploaded.filter((u): u is string => Boolean(u));
     if (wanted.length > 0 && imgs.length === 0) {
-      return { status: 'image_failed', message: 'ছবি আনা/আপলোড করা যায়নি — পরে আবার চেষ্টা করুন' };
+      const why = Array.from(new Set(failReasons)).slice(0, 3).join('; ');
+      return { status: 'image_failed', message: 'ছবি আনা/আপলোড করা যায়নি' + (why ? ` — কারণ: ${why}` : ' — পরে আবার চেষ্টা করুন') };
     }
 
     const { data: maxRow } = await supabase.from('custom_products').select('sort_order').order('sort_order', { ascending: false }).limit(1).maybeSingle();
