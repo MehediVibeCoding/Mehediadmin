@@ -63,6 +63,13 @@ const nextConfig = {
       dynamic: 420,
       static: 600,
     },
+    // 🖼️ ছবি আপলোড ফিক্স: Server Action-এর ডিফল্ট রিকোয়েস্ট সীমা ১ MB — তাই ১ MB-এর
+    // বড় ছবি (ফোনের ফটো) সার্ভারে পৌঁছানোর আগেই ব্যর্থ হতো। ৪ MB রাখা হলো, কারণ
+    // Vercel Function-এর হার্ড সীমা ৪.৫ MB — এর বেশি দিলে Vercel নিজেই কেটে দেবে।
+    // (বড় ছবি ক্লায়েন্টে কমপ্রেস করে পাঠানো ভবিষ্যতের কাজ।)
+    serverActions: {
+      bodySizeLimit: '4mb',
+    },
   },
   images: {
     remotePatterns: [
