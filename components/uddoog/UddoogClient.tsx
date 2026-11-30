@@ -429,6 +429,9 @@ function ImportTab({ toast, reload }: { toast: (m: string) => void; reload: () =
             <button type="button" className={BTN_LIGHT} onClick={() => { stopRef.current = true; }}>থামান</button>
           )}
         </div>
+        {selected.size > 0 && !running && (
+          <p className="font-body text-[12px] font-bold text-brand-light">✓ {selected.size}টা প্রোডাক্ট বাছাই করা আছে</p>
+        )}
         {progress && (
           <div>
             <div className="h-2 overflow-hidden rounded-full bg-surface-muted">
@@ -449,22 +452,42 @@ function ImportTab({ toast, reload }: { toast: (m: string) => void; reload: () =
       {rows.length === 0 && <div className={`${CARD} text-center font-body text-[13px] text-muted`}>ইমপোর্ট করার মতো কিছু নেই। (আগে &quot;সংযোগ&quot; ট্যাবে &quot;তালিকা রিফ্রেশ&quot; চাপুন)</div>}
 
       <div className="space-y-2">
-        {rows.map((r) => (
-          <label key={r.uddoogProductId} className={`${CARD} flex cursor-pointer items-center gap-3 !p-3`}>
-            <input type="checkbox" checked={selected.has(r.uddoogProductId)} disabled={running} onChange={() => toggle(r.uddoogProductId)} className="h-5 w-5" />
-            <Thumb src={r.thumbnail} />
-            <div className="min-w-0 flex-1">
-              <div className="truncate font-body text-[13px] font-bold text-ink">{r.name}</div>
-              <div className="font-body text-[11.5px] text-muted">
-                {r.sitePrice !== null ? `সাইটে ৳${r.sitePrice}` : 'দাম নেই'}
-                {r.basePrice !== null ? ` · কেনা ৳${r.basePrice}` : ''}
-                {r.unitProfit ? ` · লাভ ৳${r.unitProfit}` : ''}
-                {r.priceMode === 'selling_price' ? ' · (Uddoog-এর selling price)' : ''}
-                {` · স্টক ${r.stock ?? '?'}`}{r.status !== 'active' ? ` · ${r.status}` : ''}
+        {rows.map((r) => {
+          const isSel = selected.has(r.uddoogProductId);
+          return (
+            <label
+              key={r.uddoogProductId}
+              data-selected={isSel}
+              className={`flex cursor-pointer items-center gap-3 rounded-2xl border-2 p-3 shadow-sh1 transition-colors duration-150 ${
+                isSel
+                  ? 'border-brand-light bg-brand-light/10 ring-2 ring-brand-light/25'
+                  : 'border-border-base bg-white hover:border-brand-light/40'
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={isSel}
+                disabled={running}
+                onChange={() => toggle(r.uddoogProductId)}
+                className="h-5 w-5 shrink-0 accent-brand-light"
+              />
+              <Thumb src={r.thumbnail} />
+              <div className="min-w-0 flex-1">
+                <div className={`truncate font-body text-[13px] font-bold ${isSel ? 'text-brand-light' : 'text-ink'}`}>{r.name}</div>
+                <div className="font-body text-[11.5px] text-muted">
+                  {r.sitePrice !== null ? `সাইটে ৳${r.sitePrice}` : 'দাম নেই'}
+                  {r.basePrice !== null ? ` · কেনা ৳${r.basePrice}` : ''}
+                  {r.unitProfit ? ` · লাভ ৳${r.unitProfit}` : ''}
+                  {r.priceMode === 'selling_price' ? ' · (Uddoog-এর selling price)' : ''}
+                  {` · স্টক ${r.stock ?? '?'}`}{r.status !== 'active' ? ` · ${r.status}` : ''}
+                </div>
               </div>
-            </div>
-          </label>
-        ))}
+              {isSel && (
+                <span aria-hidden="true" className="shrink-0 rounded-full bg-brand-light px-2 py-0.5 font-body text-[10.5px] font-extrabold text-white">বাছাই করা</span>
+              )}
+            </label>
+          );
+        })}
       </div>
 
       {total > PAGE && (
