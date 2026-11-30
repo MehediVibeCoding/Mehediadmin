@@ -241,13 +241,13 @@ function MatchTab({ toast, reload }: { toast: (m: string) => void; reload: () =>
   if (loading && !items) return <p className="text-center font-body text-[13px] text-muted">লোড হচ্ছে…</p>;
   if (error) return <p className="rounded-xl bg-red-50 p-3 font-body text-[12.5px] font-semibold text-danger">{error}</p>;
   const visible = (items || []).filter((x) => !skipped.has(x.local.id));
-  if (!visible.length) return <div className={`${CARD} text-center font-body text-[13px] text-muted`}>মেলানোর মতো অজোড়া প্রোডাক্ট নেই। (আগে "সংযোগ" ট্যাবে "তালিকা রিফ্রেশ" চাপুন)</div>;
+  if (!visible.length) return <div className={`${CARD} text-center font-body text-[13px] text-muted`}>মেলানোর মতো অজোড়া প্রোডাক্ট নেই। (আগে &quot;সংযোগ&quot; ট্যাবে &quot;তালিকা রিফ্রেশ&quot; চাপুন)</div>;
 
   return (
     <div className="space-y-3">
       <p className="font-body text-[12.5px] leading-relaxed text-muted">
         আপনার হাতে-যোগ করা প্রোডাক্টের সাথে Uddoog-এর প্রোডাক্ট জুড়ে দিন — জোড়া লাগলে শুধু স্টক মিলবে, নাম/ছবি/দাম/ডেসক্রিপশন কিছু বদলাবে না।
-        ছবি দেখে নিশ্চিত হয়ে "এটাই" চাপুন।
+        ছবি দেখে নিশ্চিত হয়ে &quot;এটাই&quot; চাপুন।
       </p>
       {visible.map((s) => (
         <MatchCard key={s.local.id} s={s} onLink={link} onSkip={() => setSkipped((p) => new Set(p).add(s.local.id))} />
@@ -446,7 +446,7 @@ function ImportTab({ toast, reload }: { toast: (m: string) => void; reload: () =
         </div>
       )}
 
-      {rows.length === 0 && <div className={`${CARD} text-center font-body text-[13px] text-muted`}>ইমপোর্ট করার মতো কিছু নেই। (আগে "সংযোগ" ট্যাবে "তালিকা রিফ্রেশ" চাপুন)</div>}
+      {rows.length === 0 && <div className={`${CARD} text-center font-body text-[13px] text-muted`}>ইমপোর্ট করার মতো কিছু নেই। (আগে &quot;সংযোগ&quot; ট্যাবে &quot;তালিকা রিফ্রেশ&quot; চাপুন)</div>}
 
       <div className="space-y-2">
         {rows.map((r) => (
