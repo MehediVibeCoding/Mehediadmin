@@ -11,6 +11,7 @@ import { validateImageUpload, MAX_UPLOAD_BYTES } from '@/lib/uploadValidation';
 import { invalidateProductsData } from '@/lib/adminCache';
 import { revalidateVangcurCatalog } from '@/lib/revalidateVangcurCatalog';
 import { getCategories } from '@/app/actions/categories';
+import { computeSitePrice } from '@/lib/uddoogPricing';
 import {
   fetchUddoogProducts,
   htmlToText,
@@ -34,6 +35,8 @@ import {
 const CATALOG = 'uddoog_catalog';
 const LINKS = 'uddoog_product_links';
 const SORT_ORDER_GAP = 1000;
+// R2-তে Uddoog-ইমপোর্ট ছবির ফোল্ডার (URL-এ Uddoog শব্দটা আসে না)। বদলাতে চাইলে env UDDOOG_IMAGE_PREFIX বা এই মান।
+const IMAGE_PREFIX = (process.env.UDDOOG_IMAGE_PREFIX || 'product').replace(/[^a-z0-9_-]/gi, '') || 'product';
 
 export interface ActionResult<T = undefined> {
   ok: boolean;
@@ -351,17 +354,24 @@ export interface ImportableRow {
   stock: number | null;
   brand: string | null;
   status: string;
+  /** ইমপোর্টে সাইটে যে দাম বসবে (নিয়ম: lib/uddoogPricing.ts) */
+  sitePrice: number | null;
+  /** ইমপোর্টে যে লাভ বসবে */
+  unitProfit: number | null;
+  priceMode: string | null;
 }
 
-export async function listUddoogImportable(params: { search?: string; page?: number; pageSize?: number }): Promise<ActionResult<{ rows: ImportableRow[]; total: number; allIds: string[] }>> {
+export async function listUddoogImportable(params: { search?: string; page?: number; pageSize?: number }): Promise<ActionResult<{ rows: ImportableRow[]; total: number; allIds: string[]; profit: number }>> {
   await requireAdmin();
   try {
     const supabase = createServiceRoleClient();
-    const [cats, links] = await Promise.all([
-      fetchAllRows<{ uddoog_product_id: string; name: string; thumbnail: string | null; selling_price: number | null; base_price: number | null; stock: number | null; brand: string | null; status: string | null; removed: boolean }>(
-        supabase, CATALOG, 'uddoog_product_id, name, thumbnail, selling_price, base_price, stock, brand, status, removed', 'uddoog_product_id', true),
+    const [cats, links, profitSetting] = await Promise.all([
+      fetchAllRows<{ uddoog_product_id: string; name: string; thumbnail: string | null; selling_price: number | null; base_price: number | null; min_price: number | null; max_price: number | null; stock: number | null; brand: string | null; status: string | null; removed: boolean }>(
+        supabase, CATALOG, 'uddoog_product_id, name, thumbnail, selling_price, base_price, min_price, max_price, stock, brand, status, removed', 'uddoog_product_id', true),
       fetchAllRows<{ uddoog_product_id: string }>(supabase, LINKS, 'uddoog_product_id', 'created_at', true),
+      getUddoogSetting<number>('import_profit', 200),
     ]);
+    const profit = Number.isFinite(Number(profitSetting)) && Number(profitSetting) >= 0 ? Number(profitSetting) : 200;
     const linked = new Set(links.map((l) => l.uddoog_product_id));
     const q = String(params.search || '').trim().toLowerCase();
     const words = q.split(/\s+/).filter(Boolean);
@@ -379,16 +389,29 @@ export async function listUddoogImportable(params: { search?: string; page?: num
       data: {
         total: filtered.length,
         allIds: filtered.map((c) => c.uddoog_product_id),
-        rows: slice.map((c) => ({
-          uddoogProductId: c.uddoog_product_id,
-          name: c.name,
-          thumbnail: resolveUddoogAssetUrl(c.thumbnail),
-          sellingPrice: c.selling_price === null ? null : Number(c.selling_price),
-          basePrice: c.base_price === null ? null : Number(c.base_price),
-          stock: c.stock,
-          brand: c.brand,
-          status: c.status || '',
-        })),
+        profit,
+        rows: slice.map((c) => {
+          const pr = computeSitePrice({
+            basePrice: c.base_price === null ? null : Number(c.base_price),
+            minPrice: c.min_price === null ? null : Number(c.min_price),
+            maxPrice: c.max_price === null ? null : Number(c.max_price),
+            sellingPrice: c.selling_price === null ? null : Number(c.selling_price),
+            profit,
+          });
+          return {
+            uddoogProductId: c.uddoog_product_id,
+            name: c.name,
+            thumbnail: resolveUddoogAssetUrl(c.thumbnail),
+            sellingPrice: c.selling_price === null ? null : Number(c.selling_price),
+            basePrice: c.base_price === null ? null : Number(c.base_price),
+            stock: c.stock,
+            brand: c.brand,
+            status: c.status || '',
+            sitePrice: pr ? pr.price : null,
+            unitProfit: pr ? pr.unitProfit : null,
+            priceMode: pr ? pr.mode : null,
+          };
+        }),
       },
     };
   } catch (e) {
@@ -446,10 +469,18 @@ export async function importUddoogProduct(uddoogProductId: string, categoryId: s
       return { status: 'duplicate', message: 'একই নামের প্রোডাক্ট আগে থেকেই আছে — "মেলান" ট্যাবে জুড়ে দিন', localId: Number(dup[0].id) };
     }
 
-    const price = Number(cat.selling_price) || Number(cat.min_price) || Number(cat.base_price) || 0;
-    if (!(price > 0)) return { status: 'error', message: 'Uddoog-এ দাম পাওয়া যায়নি' };
+    const profitSetting = await getUddoogSetting<number>('import_profit', 200);
+    const priceResult = computeSitePrice({
+      basePrice: cat.base_price === null ? null : Number(cat.base_price),
+      minPrice: cat.min_price === null ? null : Number(cat.min_price),
+      maxPrice: cat.max_price === null ? null : Number(cat.max_price),
+      sellingPrice: cat.selling_price === null ? null : Number(cat.selling_price),
+      profit: Number(profitSetting),
+    });
+    if (!priceResult) return { status: 'error', message: 'Uddoog-এ দাম পাওয়া যায়নি' };
+    const price = priceResult.price;
 
-    // ছবি: থাম্বনেইল আগে, তারপর গ্যালারি (সর্বোচ্চ ৬টা, ডুপ্লিকেট বাদ) → R2-তে আলাদা ফোল্ডার uddoog/
+    // ছবি: থাম্বনেইল আগে, তারপর গ্যালারি (সর্বোচ্চ ৬টা, ডুপ্লিকেট বাদ) → R2-তে আলাদা ফোল্ডার (IMAGE_PREFIX)
     const rawUrls: string[] = [];
     if (typeof cat.thumbnail === 'string') rawUrls.push(cat.thumbnail);
     if (Array.isArray(cat.gallery)) for (const g of cat.gallery as unknown[]) if (typeof g === 'string') rawUrls.push(g);
@@ -465,7 +496,7 @@ export async function importUddoogProduct(uddoogProductId: string, categoryId: s
         if (!file) return null;
         const v = await validateImageUpload(file);
         if (!v.ok || !v.ext) return null;
-        const r = await uploadToR2(file, 'uddoog', v.ext, name);
+        const r = await uploadToR2(file, IMAGE_PREFIX, v.ext, name);
         return r.ok && r.url ? r.url : null;
       })
     );
@@ -508,8 +539,7 @@ export async function importUddoogProduct(uddoogProductId: string, categoryId: s
       .single();
     if (error || !created) return { status: 'error', message: error?.message || 'প্রোডাক্ট সেভ ব্যর্থ' };
 
-    const base = Number(cat.base_price) || 0;
-    const unitProfit = base > 0 ? Math.max(0, price - base) : 0;
+    const unitProfit = priceResult.unitProfit;
     await supabase.from('product_costs').upsert({ product_id: created.id, unit_profit: unitProfit }, { onConflict: 'product_id' });
 
     const { error: linkErr } = await supabase.from(LINKS).insert({
