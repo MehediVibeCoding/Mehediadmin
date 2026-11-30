@@ -21,7 +21,8 @@ const contentSecurityPolicy = [
   `script-src 'self' 'unsafe-inline'`,
   `style-src 'self' 'unsafe-inline' https://fonts.googleapis.com`,
   `font-src 'self' https://fonts.gstatic.com`,
-  `img-src 'self' data: blob: https://res.cloudinary.com https://img.vangcur.com ${supabaseUrl}`,
+  // dropshop.com.bd — Uddoog ড্রপশিপিং প্যানেলের থাম্বনেইল দেখানোর জন্য
+  `img-src 'self' data: blob: https://res.cloudinary.com https://img.vangcur.com https://dropshop.com.bd ${supabaseUrl}`,
   `connect-src 'self' ${supabaseUrl} ${supabaseWsUrl} https://api.open-meteo.com https://api.bigdatacloud.net`,
   `frame-ancestors 'none'`,
   `base-uri 'self'`,
