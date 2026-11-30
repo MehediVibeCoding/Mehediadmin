@@ -324,6 +324,7 @@ function ImportTab({ toast, reload }: { toast: (m: string) => void; reload: () =
   const [rows, setRows] = useState<ImportableRow[]>([]);
   const [allIds, setAllIds] = useState<string[]>([]);
   const [total, setTotal] = useState(0);
+  const [profit, setProfit] = useState(200);
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
   const [cats, setCats] = useState<{ id: string; name: string }[]>([]);
@@ -341,6 +342,7 @@ function ImportTab({ toast, reload }: { toast: (m: string) => void; reload: () =
       setRows(r.data.rows);
       setTotal(r.data.total);
       setAllIds(r.data.allIds);
+      setProfit(r.data.profit);
     }
   }, []);
 
@@ -403,8 +405,8 @@ function ImportTab({ toast, reload }: { toast: (m: string) => void; reload: () =
     <div className="space-y-3">
       <div className={`${CARD} space-y-3`}>
         <p className="font-body text-[12.5px] leading-relaxed text-muted">
-          যেগুলো বাছাই করবেন সেগুলো আপনার সাইটে প্রোডাক্ট হিসেবে যোগ হবে (ছবি আপনার R2-তে uddoog/ ফোল্ডারে কপি হয়)। একসাথে একই ক্যাটাগরির প্রোডাক্টগুলো বাছাই করে ইমপোর্ট করুন।
-          ইমপোর্ট চলাকালীন পেজ খোলা রাখুন।
+          যেগুলো বাছাই করবেন সেগুলো আপনার সাইটে প্রোডাক্ট হিসেবে যোগ হবে (ছবি আপনার R2-এর আলাদা ফোল্ডারে কপি হয়)। একসাথে একই ক্যাটাগরির প্রোডাক্টগুলো বাছাই করে ইমপোর্ট করুন।
+          ইমপোর্ট চলাকালীন পেজ খোলা রাখুন। দাম: কেনা দাম + ৳{profit} মুনাফা (Uddoog-এর সীমার ভেতরে); কেনা দাম না পেলে Uddoog-এর selling price-ই বসে।
         </p>
         <div className="flex flex-wrap items-center gap-2">
           <select value={cat} onChange={(e) => setCat(e.target.value)} className="rounded-xl border border-border-base px-3 py-2 font-body text-[13px]">
@@ -454,7 +456,11 @@ function ImportTab({ toast, reload }: { toast: (m: string) => void; reload: () =
             <div className="min-w-0 flex-1">
               <div className="truncate font-body text-[13px] font-bold text-ink">{r.name}</div>
               <div className="font-body text-[11.5px] text-muted">
-                {r.sellingPrice !== null ? `৳${r.sellingPrice}` : 'দাম নেই'} · স্টক {r.stock ?? '?'}{r.status !== 'active' ? ` · ${r.status}` : ''}
+                {r.sitePrice !== null ? `সাইটে ৳${r.sitePrice}` : 'দাম নেই'}
+                {r.basePrice !== null ? ` · কেনা ৳${r.basePrice}` : ''}
+                {r.unitProfit ? ` · লাভ ৳${r.unitProfit}` : ''}
+                {r.priceMode === 'selling_price' ? ' · (Uddoog-এর selling price)' : ''}
+                {` · স্টক ${r.stock ?? '?'}`}{r.status !== 'active' ? ` · ${r.status}` : ''}
               </div>
             </div>
           </label>
