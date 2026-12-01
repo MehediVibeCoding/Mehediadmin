@@ -9,6 +9,7 @@ import { useState } from 'react';
 import ConfirmDialog from '@/components/common/ConfirmDialog';
 import type {
   GuideBlock,
+  GuideImageAspect,
   HeroBlock,
   RichTextBlock,
   CardGridBlock,
@@ -17,6 +18,7 @@ import type {
   StepsBlock,
   ChecklistBlock,
   ImageTextBlock,
+  ImageBlock,
   ProductRecommendationBlock,
   FaqBlock,
   RelatedLinksBlock,
@@ -49,6 +51,7 @@ export const BLOCK_TYPE_LABELS: Record<GuideBlock['type'], string> = {
   steps: 'ধাপে-ধাপে (Steps)',
   checklist: 'চেকলিস্ট',
   imageText: 'ছবি + টেক্সট',
+  image: 'একক ছবি (পুরো চওড়া)',
   productRecommendation: 'প্রোডাক্ট রেকমেন্ডেশন',
   faq: 'FAQ',
   relatedLinks: 'রিলেটেড লিংক',
@@ -74,6 +77,8 @@ export function createEmptyBlock(type: GuideBlock['type']): GuideBlock {
       return { id: newId('checklist'), type, items: [] };
     case 'imageText':
       return { id: newId('imagetext'), type, paragraphs: [], image: { url: '', alt: { ...EMPTY_LOC } }, imageSide: 'right' };
+    case 'image':
+      return { id: newId('image'), type, image: { url: '', alt: { ...EMPTY_LOC } } };
     case 'productRecommendation':
       return { id: newId('productrec'), type, productId: 0 };
     case 'faq':
@@ -85,6 +90,33 @@ export function createEmptyBlock(type: GuideBlock['type']): GuideBlock {
     case 'cta':
       return { id: newId('cta'), type, heading: { ...EMPTY_LOC }, buttonLabel: { ...EMPTY_LOC }, href: '' };
   }
+}
+
+/* ────────────────────────────── ছবির ফ্রেমের অনুপাত (শেয়ার্ড ফিল্ড) ────────────────────────────── */
+
+const ASPECT_OPTIONS: GuideImageAspect[] = ['3:4', '1:1', '3:2', '5:4', '4:3'];
+
+/** hero / image / imageText — তিন ব্লকেই একই ড্রপডাউন। খালি = ব্লক-টাইপের আগের ডিফল্ট অনুপাত। */
+function AspectField({
+  value,
+  defaultAspect,
+  onChange,
+}: {
+  value: GuideImageAspect | undefined;
+  defaultAspect: GuideImageAspect;
+  onChange: (next: GuideImageAspect | undefined) => void;
+}) {
+  return (
+    <SelectField<GuideImageAspect | ''>
+      label="ছবির ফ্রেমের অনুপাত (প্রস্থ:উচ্চতা)"
+      value={value ?? ''}
+      onChange={(v) => onChange(v === '' ? undefined : v)}
+      options={[
+        { value: '', label: `ডিফল্ট (${defaultAspect})` },
+        ...ASPECT_OPTIONS.map((a) => ({ value: a, label: a })),
+      ]}
+    />
+  );
 }
 
 /* ────────────────────────────── HERO ────────────────────────────── */
@@ -99,6 +131,7 @@ function HeroEditor({ block, onChange }: { block: HeroBlock; onChange: (b: HeroB
       {block.image?.url ? (
         <LocalizedTextInput label="Alt টেক্সট" value={block.image.alt} onChange={(alt) => onChange({ ...block, image: { url: block.image!.url, alt } })} />
       ) : null}
+      <AspectField value={block.aspect} defaultAspect="5:4" onChange={(aspect) => onChange({ ...block, aspect })} />
     </>
   );
 }
@@ -276,6 +309,7 @@ function ImageTextEditor({ block, onChange }: { block: ImageTextBlock; onChange:
       <SelectField label="ছবি কোন পাশে" value={block.imageSide} onChange={(imageSide) => onChange({ ...block, imageSide })} options={[{ value: 'left', label: 'বামে' }, { value: 'right', label: 'ডানে' }]} />
       <TextField label="ছবির URL" value={block.image.url} onChange={(url) => onChange({ ...block, image: { ...block.image, url } })} />
       <LocalizedTextInput label="Alt টেক্সট" value={block.image.alt} onChange={(alt) => onChange({ ...block, image: { ...block.image, alt } })} />
+      <AspectField value={block.aspect} defaultAspect="4:3" onChange={(aspect) => onChange({ ...block, aspect })} />
       <RepeatingSection<LocalizedText>
         label="প্যারাগ্রাফ"
         items={block.paragraphs}
@@ -283,6 +317,19 @@ function ImageTextEditor({ block, onChange }: { block: ImageTextBlock; onChange:
         onChange={(paragraphs) => onChange({ ...block, paragraphs })}
         renderItem={(p, update) => <LocalizedTextarea label="" value={p} onChange={update} rows={2} />}
       />
+    </>
+  );
+}
+
+/* ────────────────────────────── SINGLE IMAGE ────────────────────────────── */
+
+function ImageEditor({ block, onChange }: { block: ImageBlock; onChange: (b: ImageBlock) => void }) {
+  return (
+    <>
+      <TextField label="ছবির URL (খালি থাকলে লাইভ পেজে প্লেসহোল্ডার দেখায়)" value={block.image.url} onChange={(url) => onChange({ ...block, image: { ...block.image, url } })} placeholder="https://img.vangcur.com/..." />
+      <LocalizedTextInput label="Alt টেক্সট" value={block.image.alt} onChange={(alt) => onChange({ ...block, image: { ...block.image, alt } })} />
+      <LocalizedTextInput label="ক্যাপশন (ঐচ্ছিক)" value={block.caption ?? EMPTY_LOC} onChange={(caption) => onChange({ ...block, caption })} />
+      <AspectField value={block.aspect} defaultAspect="3:2" onChange={(aspect) => onChange({ ...block, aspect })} />
     </>
   );
 }
@@ -414,6 +461,8 @@ export function BlockEditorSwitch({ block, onChange }: { block: GuideBlock; onCh
       return <ChecklistEditor block={block} onChange={onChange} />;
     case 'imageText':
       return <ImageTextEditor block={block} onChange={onChange} />;
+    case 'image':
+      return <ImageEditor block={block} onChange={onChange} />;
     case 'productRecommendation':
       return <ProductRecommendationEditor block={block} onChange={onChange} />;
     case 'faq':
