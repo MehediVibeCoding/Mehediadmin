@@ -10,6 +10,7 @@ import ConfirmDialog from '@/components/common/ConfirmDialog';
 import type {
   GuideBlock,
   GuideImageAspect,
+  GuideSliderImage,
   HeroBlock,
   RichTextBlock,
   CardGridBlock,
@@ -119,6 +120,45 @@ function AspectField({
   );
 }
 
+/* ────────────────────────────── স্লাইডারের ছবি (শেয়ার্ড ফিল্ড) ────────────────────────────── */
+
+/** hero / image — দুই ব্লকেই একই "স্লাইডারের ছবি" তালিকা। ২টা বা বেশি ছবি থাকলে লাইভ পেজে একটা একটা করে
+ *  উল্টে দেখার স্লাইডার হয় এবং ব্লকের একক ছবির ঘর (`image`) আর ব্যবহার হয় না; ১টা হলে সাধারণ একক ছবি;
+ *  তালিকা খালি হলে (ফিল্ড মুছে যায়) আগের মতোই একক `image`। ক্যাপশন শুধু "একক ছবি" ব্লকে দেখায়। */
+function SliderImagesField({
+  images,
+  onChange,
+  withCaption,
+}: {
+  images: GuideSliderImage[] | undefined;
+  onChange: (next: GuideSliderImage[] | undefined) => void;
+  withCaption: boolean;
+}) {
+  return (
+    <>
+      <div className="mb-2 text-[10.5px] leading-relaxed text-muted">
+        ২টা বা বেশি ছবি দিলে লাইভ পেজে একটা একটা করে উল্টে দেখার স্লাইডার হবে (উপরের একক ছবির ঘর তখন ব্যবহার হবে না)। খালি রাখলে আগের মতোই একক ছবি।
+      </div>
+      <RepeatingSection<GuideSliderImage>
+        label="স্লাইডারের ছবি (ঐচ্ছিক)"
+        items={images ?? []}
+        newItem={() => ({ url: '', alt: { ...EMPTY_LOC } })}
+        onChange={(next) => onChange(next.length > 0 ? next : undefined)}
+        itemLabel={(i) => `ছবি ${i + 1}`}
+        renderItem={(img, update) => (
+          <>
+            <TextField label="ছবির URL" value={img.url} onChange={(url) => update({ ...img, url })} placeholder="https://img.vangcur.com/..." />
+            <LocalizedTextInput label="Alt টেক্সট" value={img.alt} onChange={(alt) => update({ ...img, alt })} />
+            {withCaption && (
+              <LocalizedTextInput label="ক্যাপশন (ঐচ্ছিক)" value={img.caption ?? EMPTY_LOC} onChange={(caption) => update({ ...img, caption })} />
+            )}
+          </>
+        )}
+      />
+    </>
+  );
+}
+
 /* ────────────────────────────── HERO ────────────────────────────── */
 
 function HeroEditor({ block, onChange }: { block: HeroBlock; onChange: (b: HeroBlock) => void }) {
@@ -131,6 +171,7 @@ function HeroEditor({ block, onChange }: { block: HeroBlock; onChange: (b: HeroB
       {block.image?.url ? (
         <LocalizedTextInput label="Alt টেক্সট" value={block.image.alt} onChange={(alt) => onChange({ ...block, image: { url: block.image!.url, alt } })} />
       ) : null}
+      <SliderImagesField images={block.images} onChange={(images) => onChange({ ...block, images })} withCaption={false} />
       <AspectField value={block.aspect} defaultAspect="5:4" onChange={(aspect) => onChange({ ...block, aspect })} />
     </>
   );
@@ -329,6 +370,7 @@ function ImageEditor({ block, onChange }: { block: ImageBlock; onChange: (b: Ima
       <TextField label="ছবির URL (খালি থাকলে লাইভ পেজে প্লেসহোল্ডার দেখায়)" value={block.image.url} onChange={(url) => onChange({ ...block, image: { ...block.image, url } })} placeholder="https://img.vangcur.com/..." />
       <LocalizedTextInput label="Alt টেক্সট" value={block.image.alt} onChange={(alt) => onChange({ ...block, image: { ...block.image, alt } })} />
       <LocalizedTextInput label="ক্যাপশন (ঐচ্ছিক)" value={block.caption ?? EMPTY_LOC} onChange={(caption) => onChange({ ...block, caption })} />
+      <SliderImagesField images={block.images} onChange={(images) => onChange({ ...block, images })} withCaption />
       <AspectField value={block.aspect} defaultAspect="3:2" onChange={(aspect) => onChange({ ...block, aspect })} />
     </>
   );
