@@ -25,6 +25,9 @@ const money = (n: number) =>
 
 // ১১ ডিজিট হলে 01812-344455 ধরনের সাজানো রূপ
 const fmtPhone = (n: string) => (/^\d{11}$/.test(n) ? `${n.slice(0, 5)}-${n.slice(5)}` : n || '—');
+// ব্যাংকের টাকায় ফোন নম্বর থাকে না — ব্যাংকের নাম দেখাই; নগদের টাকায় নম্বরের পাশে (নগদ) লেখা থাকে
+const fmtSender = (p: { sender_number: string; bank_name: string | null; provider: string }) =>
+  p.sender_number ? `${fmtPhone(p.sender_number)}${p.provider === 'nagad' ? ' (নগদ)' : ''}` : p.bank_name ? `${p.bank_name} (ব্যাংক)` : '—';
 
 // বাংলাদেশ সময়ে (UTC+6) তারিখ ও সময় আলাদাভাবে
 export function formatBkashDateTime(iso: string): { date: string; time: string } {
@@ -147,13 +150,13 @@ export default function BkashTable({ payments, openingOrderId, onOpenOrder, onVi
               <div className="mt-3 grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  onClick={() => copyTxt(p.sender_number)}
+                  onClick={() => copyTxt(p.sender_number || p.bank_name || '')}
                   className="min-w-0 rounded-xl border border-border-base/70 px-2.5 py-2 text-left transition-colors active:bg-brand-light/10"
                   title="কপি করতে ট্যাপ করুন"
                 >
                   <div className="font-body text-[10px] font-bold uppercase tracking-wide text-muted">প্রেরক নম্বর</div>
                   <div className="mt-0.5 flex items-center gap-1.5 truncate font-body text-[13px] font-extrabold text-ink">
-                    {fmtPhone(p.sender_number)}
+                    {fmtSender(p)}
                     <CopyIcon />
                   </div>
                 </button>
@@ -217,11 +220,11 @@ export default function BkashTable({ payments, openingOrderId, onOpenOrder, onVi
                     <td className="whitespace-nowrap px-3 py-3">
                       <button
                         type="button"
-                        onClick={() => copyTxt(p.sender_number)}
+                        onClick={() => copyTxt(p.sender_number || p.bank_name || '')}
                         className="inline-flex items-center gap-1.5 font-extrabold text-ink transition-colors hover:text-brand-light"
                         title="কপি করতে ক্লিক করুন"
                       >
-                        {fmtPhone(p.sender_number)}
+                        {fmtSender(p)}
                         <CopyIcon />
                       </button>
                     </td>

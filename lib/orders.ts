@@ -108,6 +108,8 @@ export function mapOrderRow(o: any): Order {
     advance_paid: normalizeAdvance(o.advance_paid),
     payment_txn: o.payment_txn || '',
     payment_last4: o.payment_last4 || '',
+    payment_method: o.payment_method === 'nagad' || o.payment_method === 'bank' ? o.payment_method : 'bkash',
+    payment_bank: o.payment_bank || null,
     fingerprint_id: o.fingerprint_id || null,
     // DB কলামের নাম `client_ip` (Vangcur checkout এটাতে লেখে) — `ip` পুরনো legacy নাম, ফলব্যাক হিসেবে রাখা
     ip: o.client_ip || o.ip || '',
