@@ -32,9 +32,13 @@ export const ORDER_STATUS_META: Record<
   rejected: { label: 'Rejected', dot: '#B91C1C', bg: '#FECACA', text: '#7F1D1D' },
 };
 
-// ⚠️ আপডেট: storefront-এ এখন ডায়নামিক অ্যাডভান্স (৳৪,০০০-এর নিচে ৳২০০ ফিক্সড,
-// ৳৪,০০০–২০,০০০ রেঞ্জে 5% + তার উপর 1.5% bKash ট্রানজেকশন ফি)। তাই এই ধ্রুবক
-// আর সরাসরি ব্যবহার করা হয় না — শুধু legacy/পুরনো অর্ডারের জন্য ফলব্যাক ডিফল্ট
+// ⚠️ আপডেট: storefront-এ এখন ডায়নামিক অ্যাডভান্স
+// (cloud-vangcur → lib/checkoutData.ts → calculateAdvancePayment):
+//   • মোট বিল ৳২০০ বা কম → মোট বিলের ৫%
+//   • ৳২০১ – ৳৩,৯৯৯ → ফিক্সড ৳২০০
+//   • ৳৪,০০০ বা বেশি → মোট বিলের ৫% (৳২০,০০০-এর উপরে অনলাইন অর্ডার বন্ধ, WhatsApp বাল্ক)
+// আগে এখানে ৫%-এর উপর ১.৫% bKash ফি লেখা ছিল — storefront-এ ওটা আর নেই।
+// তাই ২০০-এর এই ধ্রুবক আর সরাসরি ব্যবহার করা হয় না — শুধু legacy/পুরনো অর্ডারের জন্য ফলব্যাক ডিফল্ট
 // হিসেবে রাখা হয়েছে, যেখানে DB-তে advance_paid null/undefined। আসল মান সবসময়
 // order.advance_paid থেকে পড়তে হবে: `order.advance_paid ?? ORDER_ADVANCE_FALLBACK`
 export const ORDER_ADVANCE_FALLBACK = 200;
@@ -62,9 +66,51 @@ export function getOrderDueCOD(order: Pick<Order, 'total' | 'advance_paid'>): nu
   return Math.max(0, total - getOrderAdvance(order));
 }
 
-/** ৳২০০-এর বেশি অ্যাডভান্স মানেই ডায়নামিক ৫% + bKash ফি টিয়ার প্রযোজ্য হয়েছে */
-export function isAdvanceTier2(order: Pick<Order, 'advance_paid'>): boolean {
-  return getOrderAdvance(order) > ORDER_ADVANCE_FALLBACK;
+// ── storefront-এর অ্যাডভান্স নিয়মের আয়না ──
+// ⚠️ cloud-vangcur-এ (lib/checkoutData.ts) নিয়ম বদলালে এখানকার ধ্রুবকগুলোও একসাথে বদলাতে হবে,
+// নইলে অ্যাডমিনের "5%" ব্যাজ ও নোট ভুল দেখাবে।
+export const ADVANCE_FIXED = 200; // ৳২০১–৳৩,৯৯৯ বিলে ফিক্সড অ্যাডভান্স
+export const ADVANCE_SMALL_ORDER_MAX = 200; // এই পর্যন্ত (≤) বিলে মোট বিলের ৫%
+export const ADVANCE_HIGH_VALUE_MIN = 4000; // এর সমান/বেশি (≥) বিলে মোট বিলের ৫%
+export const ADVANCE_PERCENT = 0.05;
+
+/** storefront-এর নিয়মে এই মোট বিলে যে অ্যাডভান্স হওয়ার কথা (calculateAdvancePayment-এর একই গণিত) */
+export function expectedAdvanceForTotal(total: number): number {
+  const t = Math.max(0, Number(total) || 0);
+  if (t <= ADVANCE_SMALL_ORDER_MAX || t >= ADVANCE_HIGH_VALUE_MIN) return Math.round(t * ADVANCE_PERCENT);
+  return ADVANCE_FIXED;
+}
+
+/**
+ * অর্ডারটা ৫% টিয়ারে (মোট বিল ≤৳২০০ বা ≥৳৪,০০০) হিসাব হয়েছে কিনা — "5%" ব্যাজের জন্য।
+ * আগে "অ্যাডভান্স > ২০০" দিয়ে ধরা হতো, তাতে ৳৪,০০০–৳৪,০০৯ বিলের (অ্যাডভান্স ঠিক ২০০) আর
+ * ছোট (≤২০০) বিলের ৫% অর্ডার ধরা পড়ত না। এখন মোট বিল দেখা হয়, আর রেকর্ডের অ্যাডভান্স সত্যিই
+ * ৫%-এর সমান হলেই true — তাই পুরনো নিয়মের অর্ডারে ভুল ব্যাজ বসে না।
+ * (total না পেলে পুরনো নিয়ম: অ্যাডভান্স > ২০০)
+ */
+export function isAdvanceTier2(order: Pick<Order, 'advance_paid'> & Partial<Pick<Order, 'total'>>): boolean {
+  const advance = getOrderAdvance(order);
+  if (order.total === undefined || order.total === null) return advance > ORDER_ADVANCE_FALLBACK;
+  const total = Number(order.total) || 0;
+  if (advance <= 0) return false;
+  if (total > ADVANCE_SMALL_ORDER_MAX && total < ADVANCE_HIGH_VALUE_MIN) return false;
+  return Math.abs(advance - expectedAdvanceForTotal(total)) < 0.5;
+}
+
+/** অর্ডার-ডিটেইলে "সর্বমোট"-এর নিচের ছোট নোট। সাধারণ ৳২০০ ফিক্সড অর্ডারে নোট লাগে না (null)। */
+export function getAdvanceNote(order: Pick<Order, 'total' | 'advance_paid'>): string | null {
+  const total = Number(order.total) || 0;
+  const advance = getOrderAdvance(order);
+  const fmt = (n: number) => '৳' + n.toLocaleString('en-US');
+  if (advance <= 0) return 'অ্যাডভান্স ৳০ — পুরো বিল ডেলিভারিতে (COD)';
+  if (isAdvanceTier2(order)) {
+    return total <= ADVANCE_SMALL_ORDER_MAX
+      ? 'ছোট বিল (৳২০০ বা কম) — মোট বিলের ৫% অ্যাডভান্স'
+      : 'বিল ৳৪,০০০ বা বেশি — মোট বিলের ৫% অ্যাডভান্স';
+  }
+  if (total > ADVANCE_SMALL_ORDER_MAX && total < ADVANCE_HIGH_VALUE_MIN && advance === ADVANCE_FIXED) return null;
+  // বর্তমান নিয়মের সাথে মেলে না — পুরনো নিয়মে হওয়া অর্ডার হতে পারে
+  return `বর্তমান নিয়মে এই বিলে অ্যাডভান্স হওয়ার কথা ${fmt(expectedAdvanceForTotal(total))}, রেকর্ডে আছে ${fmt(advance)} — পুরনো নিয়মের অর্ডার হতে পারে`;
 }
 
 function parseItems(raw: unknown): OrderItem[] {

@@ -7,6 +7,7 @@ import {
   ORDER_STATUS_ORDER,
   getOrderAdvance,
   getOrderDueCOD,
+  getAdvanceNote,
   isAdvanceTier2,
   needsDiamondAction,
 } from '@/lib/orders';
@@ -78,6 +79,7 @@ export default function OrderDetailModal({ order, onClose, onStatusChange }: Pro
   const advancePaid = getOrderAdvance(order);
   const due = getOrderDueCOD(order);
   const tier2 = isAdvanceTier2(order);
+  const advanceNote = getAdvanceNote(order);
   const hasDiscount = (order.discount_amount || 0) > 0;
   const diamondPending = needsDiamondAction(order);
 
@@ -313,10 +315,10 @@ export default function OrderDetailModal({ order, onClose, onStatusChange }: Pro
                     />
                   )}
                   <Row label="শিপিং চার্জ" value={order.shipping_cost ? money(order.shipping_cost) : 'ফ্রি'} />
-                  <Row label="সর্বমোট" value={money(order.total || 0)} bold last={!tier2} />
-                  {tier2 && (
+                  <Row label="সর্বমোট" value={money(order.total || 0)} bold last={!advanceNote} />
+                  {advanceNote && (
                     <div className="pb-3 pt-0.5 text-right font-body text-[11px] font-medium italic leading-snug text-muted">
-                      5% ডায়নামিক অ্যাডভান্স + 1.5% bKash ট্রানজেকশন ফি প্রযোজ্য হয়েছে
+                      {advanceNote}
                     </div>
                   )}
                 </div>
