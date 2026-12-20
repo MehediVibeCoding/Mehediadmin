@@ -13,6 +13,10 @@ export interface BkashPayment {
   trx_id: string;
   sender_number: string;
   sender_last4: string;
+  /** ব্যাংকের টাকায় ব্যাংকের নাম (ওয়ালেটের টাকায় null) */
+  bank_name: string | null;
+  /** bkash / nagad */
+  provider: string;
   amount: number;
   raw_sms: string;
   is_used: boolean;
@@ -56,6 +60,8 @@ interface RawBkashRow {
   trx_id: string | null;
   sender_number: string | null;
   sender_last4: string | null;
+  bank_name?: string | null;
+  provider?: string | null;
   amount: number | string | null;
   raw_sms: string | null;
   is_used: boolean | null;
@@ -72,6 +78,8 @@ function mapBkashRow(r: RawBkashRow): BkashPayment {
     trx_id: r.trx_id || '',
     sender_number: r.sender_number || '',
     sender_last4: r.sender_last4 || '',
+    bank_name: r.bank_name || null,
+    provider: r.provider || 'bkash',
     amount: Number(r.amount) || 0,
     raw_sms: r.raw_sms || '',
     is_used: !!r.is_used,
@@ -113,7 +121,7 @@ export async function listBkashPage(params: BkashPageParams): Promise<BkashPageR
   let query = supabase
     .from('bkash_inbox')
     .select(
-      'id, trx_id, sender_number, sender_last4, amount, raw_sms, is_used, used_order_id, matched_at, created_at, orders:orders!bkash_inbox_used_order_id_fkey(order_num)',
+      'id, trx_id, sender_number, sender_last4, bank_name, provider, amount, raw_sms, is_used, used_order_id, matched_at, created_at, orders:orders!bkash_inbox_used_order_id_fkey(order_num)',
       { count: 'exact' }
     )
     .order('created_at', { ascending: false });

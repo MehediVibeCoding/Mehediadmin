@@ -7,6 +7,7 @@ import {
   ORDER_STATUS_ORDER,
   getOrderAdvance,
   getOrderDueCOD,
+  getAdvanceNote,
   isAdvanceTier2,
   needsDiamondAction,
 } from '@/lib/orders';
@@ -68,6 +69,8 @@ export default function OrderDetailModal({ order, onClose, onStatusChange }: Pro
   const closeConfirmRef = useRef<() => void>(() => {});
 
   const orderDate = new Date(order.created_at || Date.now());
+  const payMethod = order.payment_method || 'bkash';
+  const payMethodLabel = payMethod === 'bank' ? 'ব্যাংক' : payMethod === 'nagad' ? 'নগদ' : 'বিকাশ';
   const payTxt = order.payment_txn
     ? 'TXN: ' + order.payment_txn
     : order.payment_last4
@@ -76,6 +79,7 @@ export default function OrderDetailModal({ order, onClose, onStatusChange }: Pro
   const advancePaid = getOrderAdvance(order);
   const due = getOrderDueCOD(order);
   const tier2 = isAdvanceTier2(order);
+  const advanceNote = getAdvanceNote(order);
   const hasDiscount = (order.discount_amount || 0) > 0;
   const diamondPending = needsDiamondAction(order);
 
@@ -311,10 +315,10 @@ export default function OrderDetailModal({ order, onClose, onStatusChange }: Pro
                     />
                   )}
                   <Row label="শিপিং চার্জ" value={order.shipping_cost ? money(order.shipping_cost) : 'ফ্রি'} />
-                  <Row label="সর্বমোট" value={money(order.total || 0)} bold last={!tier2} />
-                  {tier2 && (
+                  <Row label="সর্বমোট" value={money(order.total || 0)} bold last={!advanceNote} />
+                  {advanceNote && (
                     <div className="pb-3 pt-0.5 text-right font-body text-[11px] font-medium italic leading-snug text-muted">
-                      5% ডায়নামিক অ্যাডভান্স + 1.5% bKash ট্রানজেকশন ফি প্রযোজ্য হয়েছে
+                      {advanceNote}
                     </div>
                   )}
                 </div>
@@ -327,9 +331,10 @@ export default function OrderDetailModal({ order, onClose, onStatusChange }: Pro
               <section>
                 <SectionHeading>পেমেন্ট ভেরিফিকেশন</SectionHeading>
                 <div className="space-y-2.5">
-                  <VerifyBox label="bKash TXN ID" value={order.payment_txn} onCopy={copyTxt} />
-                  <VerifyBox label="সেন্ডারের শেষ ৪ ডিজিট" value={order.payment_last4} onCopy={copyTxt} />
-                  {order.verified_sender && <VerifyBox label="প্রেরকের পূর্ণ নম্বর (এসএমএস থেকে)" value={order.verified_sender} onCopy={copyTxt} />}
+                  <VerifyBox label="পেমেন্টের মাধ্যম" value={payMethod === 'bank' && order.payment_bank ? `${payMethodLabel} — ${order.payment_bank}` : payMethodLabel} onCopy={copyTxt} />
+                  <VerifyBox label={payMethod === 'bank' ? 'ট্রানজেকশন / রেফারেন্স আইডি' : payMethod === 'nagad' ? 'নগদ TXN ID' : 'bKash TXN ID'} value={order.payment_txn} onCopy={copyTxt} />
+                  <VerifyBox label={payMethod === 'bank' ? 'ব্যাংক অ্যাকাউন্টের শেষ ৪ ডিজিট' : 'সেন্ডারের শেষ ৪ ডিজিট'} value={order.payment_last4} onCopy={copyTxt} />
+                  {order.verified_sender && <VerifyBox label={payMethod === 'bank' ? 'ব্যাংক (এসএমএস থেকে)' : 'প্রেরকের পূর্ণ নম্বর (এসএমএস থেকে)'} value={order.verified_sender} onCopy={copyTxt} />}
                   <VerifyBox label="ডিভাইস ফিঙ্গারপ্রিন্ট" value={order.fingerprint_id} onCopy={copyTxt} />
                   {(order.overpaid_amount || 0) > 0 && (
                     <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-3.5 py-3 font-body text-[12.5px] font-bold text-emerald-800">

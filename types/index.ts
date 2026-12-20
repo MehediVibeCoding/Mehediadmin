@@ -51,6 +51,9 @@ export interface Order {
   advance_paid: number;
   payment_txn: string;
   payment_last4: string;
+  // 💳 পেমেন্টের মাধ্যম (চেকআউটের ট্যাব): bkash / nagad / bank; ব্যাংক হলে payment_bank-এ ব্যাংকের নাম (SMS-এর নামে, যেমন 'City Bank')
+  payment_method?: 'bkash' | 'nagad' | 'bank';
+  payment_bank?: string | null;
   // গ্রাহকের ডিভাইস ফিঙ্গারপ্রিন্ট আইডি (bKash manual verify ফ্লো থেকে) — না থাকলে null
   fingerprint_id: string | null;
   ip: string;
@@ -60,9 +63,9 @@ export interface Order {
   // ফলে `next build` টাইপ-এরর দিয়ে আটকে যেত।
   user_id: string | null;
   // 🤖 বিকাশ অটো-ভেরিফিকেশন (Vangcur webhook + match_bkash_payment RPC সেট করে)।
-  // verification_method: 'auto_trxid' → "Tnx Confirm", 'auto_last4' → "LD Confirm"; ম্যানুয়াল কনফার্মে null।
+  // verification_method: 'auto_trxid' → "Tnx Confirm", 'auto_last4' → "LD Confirm", 'auto_bank' → "Bank Confirm"; ম্যানুয়াল কনফার্মে null।
   payment_verified?: boolean;
-  verification_method?: 'auto_trxid' | 'auto_last4' | 'manual' | null;
+  verification_method?: 'auto_trxid' | 'auto_last4' | 'auto_bank' | 'manual' | null;
   // এসএমএস থেকে পাওয়া প্রেরকের পূর্ণ ১১ ডিজিট নম্বর
   verified_sender?: string | null;
   // অগ্রিমের চেয়ে কাস্টমার যত টাকা বেশি পাঠিয়েছে — শুধু তথ্য, COD হিসাবে কোনো প্রভাব নেই
