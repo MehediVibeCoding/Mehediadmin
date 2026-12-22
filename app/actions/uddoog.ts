@@ -5,7 +5,8 @@ import { after } from 'next/server';
 import { requireAdmin } from '@/lib/auth-guard';
 import { createServiceRoleClient } from '@/lib/supabase/server';
 import { fetchAllRows } from '@/lib/fetchAllRows';
-import { sanitizeInput } from '@/lib/security';
+import { sanitizeInput, sanitizeInputArray } from '@/lib/security';
+import { guessCategory, parseUddoogDescription, UDDOOG_DEFAULT_WARRANTY } from '@/lib/uddoogContent';
 import { uploadToR2 } from '@/lib/r2';
 import { validateImageUpload, MAX_UPLOAD_BYTES } from '@/lib/uploadValidation';
 import { invalidateProductsData } from '@/lib/adminCache';
@@ -14,7 +15,6 @@ import { getCategories } from '@/app/actions/categories';
 import { computeSitePrice } from '@/lib/uddoogPricing';
 import {
   fetchUddoogProducts,
-  htmlToText,
   isUddoogConfigured,
   resolveUddoogAssetUrl,
 } from '@/lib/uddoog';
@@ -465,7 +465,8 @@ export async function importUddoogProduct(uddoogProductId: string, categoryId: s
   try {
     const supabase = createServiceRoleClient();
     const categories = await getCategories();
-    if (!categories.find((c) => c.id === categoryId)) return { status: 'error', message: 'ক্যাটাগরি বাছাই করুন' };
+    const autoCat = categoryId === 'auto';
+    if (!autoCat && !categories.find((c) => c.id === categoryId)) return { status: 'error', message: 'ক্যাটাগরি বাছাই করুন' };
 
     const { data: cat } = await supabase.from(CATALOG).select('*').eq('uddoog_product_id', uddoogProductId).maybeSingle();
     if (!cat || cat.removed) return { status: 'error', message: 'Uddoog প্রোডাক্ট পাওয়া যায়নি বা তালিকা থেকে সরে গেছে' };
@@ -475,6 +476,11 @@ export async function importUddoogProduct(uddoogProductId: string, categoryId: s
 
     const name = sanitizeInput(String(cat.name || '')).trim();
     if (!name) return { status: 'error', message: 'নাম নেই' };
+    if (autoCat) {
+      const guess = guessCategory(name, categories.map((c) => c.id));
+      if (!guess) return { status: 'error', message: 'নাম দেখে ক্যাটাগরি বোঝা যায়নি — নিজে ক্যাটাগরি বাছাই করে ইমপোর্ট করুন' };
+      categoryId = guess;
+    }
     const escaped = name.toLowerCase().replace(/[%_]/g, (m) => '\\' + m);
     const { data: dup } = await supabase.from('custom_products').select('id').ilike('name', escaped).limit(1);
     if (dup && dup.length) {
@@ -533,7 +539,7 @@ export async function importUddoogProduct(uddoogProductId: string, categoryId: s
     const nextSort = (Number(maxRow?.sort_order) || 0) + SORT_ORDER_GAP;
     const buffer = await getStockBuffer();
     const stock = effectiveStock({ stock: cat.stock, status: cat.status, removed: false }, buffer) ?? 0;
-    const desc = sanitizeInput(htmlToText(String(cat.description || '')));
+    const content = parseUddoogDescription(String(cat.description || ''));
 
     const { data: created, error } = await supabase
       .from('custom_products')
@@ -545,12 +551,14 @@ export async function importUddoogProduct(uddoogProductId: string, categoryId: s
         cat: categoryId,
         cats: [categoryId],
         stock,
-        warranty: '',
+        warranty: UDDOOG_DEFAULT_WARRANTY,
         imgs: imgs.length ? imgs : ['📦'],
         img_alts: imgs.length ? imgs.map(() => name) : [],
-        specs: {},
-        desc_text: desc,
-        features: [],
+        specs: Object.fromEntries(Object.entries(content.specs).map(([k, v]) => [sanitizeInput(k), sanitizeInput(v)])),
+        desc_text: sanitizeInput(content.desc),
+        features: sanitizeInputArray(content.features),
+        quick_specs_text: sanitizeInput(content.quickSpecs) || null,
+        packaging_content: sanitizeInput(content.packaging) || null,
         badge: '',
         rating: 4.5,
         faqs: [],
