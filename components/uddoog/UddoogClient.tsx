@@ -278,7 +278,7 @@ function MatchCard({ s, onLink, onSkip }: { s: MatchSuggestion; onLink: (localId
         <Thumb src={s.local.img} />
         <div className="min-w-0 flex-1">
           <div className="font-body text-[11px] font-bold uppercase text-muted">আপনার প্রোডাক্ট</div>
-          <div className="truncate font-body text-[13.5px] font-extrabold text-ink">{s.local.name}</div>
+          <div className="break-words font-body text-[13.5px] font-extrabold text-ink">{s.local.name}</div>
           <div className="font-body text-[12px] text-muted">৳{s.local.price}</div>
         </div>
         <button type="button" onClick={onSkip} className="font-body text-[12px] font-bold text-muted">এড়িয়ে যান</button>
@@ -308,7 +308,7 @@ function CandidateRow({ name, thumb, price, stock, score, busy, onPick }: { name
     <div className="flex items-center gap-3 rounded-xl bg-surface-muted p-2">
       <Thumb src={thumb} />
       <div className="min-w-0 flex-1">
-        <div className="truncate font-body text-[13px] font-bold text-ink">{name}</div>
+        <div className="break-words font-body text-[13px] font-bold text-ink">{name}</div>
         <div className="font-body text-[11.5px] text-muted">
           {price !== null ? `৳${price} · ` : ''}স্টক {stock ?? '?'}
           {typeof score === 'number' && ` · মিল ${Math.round(score * 100)}%`}
@@ -405,12 +405,13 @@ function ImportTab({ toast, reload }: { toast: (m: string) => void; reload: () =
     <div className="space-y-3">
       <div className={`${CARD} space-y-3`}>
         <p className="font-body text-[12.5px] leading-relaxed text-muted">
-          যেগুলো বাছাই করবেন সেগুলো আপনার সাইটে প্রোডাক্ট হিসেবে যোগ হবে (ছবি আপনার R2-এর আলাদা ফোল্ডারে কপি হয়)। একসাথে একই ক্যাটাগরির প্রোডাক্টগুলো বাছাই করে ইমপোর্ট করুন।
+          যেগুলো বাছাই করবেন সেগুলো আপনার সাইটে প্রোডাক্ট হিসেবে যোগ হবে (ছবি আপনার R2-এর আলাদা ফোল্ডারে কপি হয়)। &quot;অটো&quot; বাছলে নাম দেখে ক্যাটাগরি বসবে; যেটা বোঝা যাবে না সেটা ইমপোর্ট না হয়ে সমস্যার তালিকায় আসবে।
           ইমপোর্ট চলাকালীন পেজ খোলা রাখুন। দাম: কেনা দাম + ৳{profit} মুনাফা (Uddoog-এর সীমার ভেতরে); কেনা দাম না পেলে Uddoog-এর selling price-ই বসে।
         </p>
         <div className="flex flex-wrap items-center gap-2">
           <select value={cat} onChange={(e) => setCat(e.target.value)} className="rounded-xl border border-border-base px-3 py-2 font-body text-[13px]">
             <option value="">ক্যাটাগরি বাছাই…</option>
+            <option value="auto">অটো (নাম দেখে)</option>
             {cats.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
           </select>
           <input
@@ -445,7 +446,7 @@ function ImportTab({ toast, reload }: { toast: (m: string) => void; reload: () =
       {issues.length > 0 && (
         <div className="rounded-2xl border border-amber-300 bg-amber-50 p-3 font-body text-[12px] text-amber-900">
           <b>এগুলোতে সমস্যা হয়েছে:</b>
-          <ul className="mt-1 list-disc pl-4">{issues.slice(0, 20).map((m, i) => <li key={i}>{m}</li>)}</ul>
+          <ul className="mt-1 max-h-72 list-disc overflow-auto pl-4">{issues.map((m, i) => <li key={i}>{m}</li>)}</ul>
         </div>
       )}
 
@@ -473,7 +474,7 @@ function ImportTab({ toast, reload }: { toast: (m: string) => void; reload: () =
               />
               <Thumb src={r.thumbnail} />
               <div className="min-w-0 flex-1">
-                <div className={`truncate font-body text-[13px] font-bold ${isSel ? 'text-brand-light' : 'text-ink'}`}>{r.name}</div>
+                <div className={`break-words font-body text-[13px] font-bold ${isSel ? 'text-brand-light' : 'text-ink'}`}>{r.name}</div>
                 <div className="font-body text-[11.5px] text-muted">
                   {r.sitePrice !== null ? `সাইটে ৳${r.sitePrice}` : 'দাম নেই'}
                   {r.basePrice !== null ? ` · কেনা ৳${r.basePrice}` : ''}
@@ -537,8 +538,8 @@ function LinkedTab({ toast, reload }: { toast: (m: string) => void; reload: () =
     <div className="space-y-2">
       {rows.map((r) => (
         <div key={r.localId} className={`${CARD} !p-3`}>
-          <div className="truncate font-body text-[13.5px] font-extrabold text-ink">{r.localName}</div>
-          <div className="truncate font-body text-[11.5px] text-muted">Uddoog: {r.uddoogName}</div>
+          <div className="break-words font-body text-[13.5px] font-extrabold text-ink">{r.localName}</div>
+          <div className="break-words font-body text-[11.5px] text-muted">Uddoog: {r.uddoogName}</div>
           <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 font-body text-[12.5px]">
             <span>সাইটে স্টক: <b>{r.localStock}</b></span>
             <span>Uddoog স্টক: <b>{r.uddoogStock ?? '?'}</b></span>
