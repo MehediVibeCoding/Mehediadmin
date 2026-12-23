@@ -3,13 +3,15 @@
 import { useState } from 'react';
 import UddoogClient from '@/components/uddoog/UddoogClient';
 import UddoogOrdersTab from '@/components/uddoog/UddoogOrdersTab';
+import UddoogAiTab from '@/components/uddoog/UddoogAiTab';
 import UddoogFinanceTab from '@/components/uddoog/UddoogFinanceTab';
 import type { UddoogOverview } from '@/app/actions/uddoog';
 
-type Section = 'products' | 'orders' | 'finance';
+type Section = 'products' | 'ai' | 'orders' | 'finance';
 
 const SECTIONS: { id: Section; label: string; sub: string }[] = [
   { id: 'products', label: 'প্রোডাক্ট ও স্টক', sub: 'ইমপোর্ট · মেলান · সিঙ্ক' },
+  { id: 'ai', label: 'AI লেখক', sub: 'লেখা · অনুমোদন' },
   { id: 'orders', label: 'অর্ডার', sub: 'পাঠানো · স্ট্যাটাস' },
   { id: 'finance', label: 'ফাইন্যান্স', sub: 'পেআউট · আয়' },
 ];
@@ -37,7 +39,7 @@ export default function UddoogShell({ initial }: { initial: UddoogOverview }) {
         </a>
       </div>
 
-      <div className="grid grid-cols-3 gap-1.5 rounded-2xl bg-surface-muted p-1.5">
+      <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4 rounded-2xl bg-surface-muted p-1.5">
         {SECTIONS.map((s) => (
           <button
             key={s.id}
@@ -52,6 +54,7 @@ export default function UddoogShell({ initial }: { initial: UddoogOverview }) {
       </div>
 
       {section === 'products' && <UddoogClient initial={initial} />}
+      {section === 'ai' && <UddoogAiTab />}
       {section === 'orders' && <UddoogOrdersTab initialEnabled={initial.ordersEnabled} />}
       {section === 'finance' && <UddoogFinanceTab />}
     </div>

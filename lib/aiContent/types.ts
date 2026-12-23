@@ -1,0 +1,30 @@
+export interface AiConfig {
+  auto: boolean;
+  search: boolean;
+  audit: boolean;
+  autoEnqueue: boolean;
+  model1: string;
+  model2: string;
+  rules: string;
+}
+
+export interface ProductContent {
+  name_bn: string;
+  desc_text: string;
+  features: string[];
+  specs: Record<string, string>;
+  quick_specs_text: string;
+  packaging_content: string;
+  power_info: string;
+  info_boxes: { title: string; body: string }[];
+  faqs: { q: string; a: string }[];
+  meta_title: string;
+  meta_description: string;
+  og_description: string;
+}
+
+export interface SearchHit { title: string; url: string; content: string }
+export type Flag = 'green' | 'yellow' | 'red';
+export interface Note { level: 'red' | 'yellow'; text: string }
+export type StepState = 'worked' | 'idle' | 'paused' | 'error';
+export interface StepResult { state: StepState; message: string }
