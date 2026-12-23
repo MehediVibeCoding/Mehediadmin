@@ -2,9 +2,8 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { getUddoogFinance, type FinanceView } from '@/app/actions/uddoogOrders';
+import { PAD as CARD, BTN } from './ui';
 
-const CARD = 'rounded-2xl border border-border-base bg-white p-4 shadow-sh1';
-const BTN = 'rounded-xl bg-brand-light px-4 py-2.5 font-body text-[13px] font-bold text-white transition active:scale-[0.97] disabled:opacity-50';
 
 const SUMMARY_LABELS: { key: string; label: string; tone: string }[] = [
   { key: 'balance', label: 'ওয়ালেট ব্যালেন্স', tone: 'from-emerald-500 to-emerald-600' },
@@ -64,16 +63,16 @@ export default function UddoogFinanceTab() {
       <div className={`${CARD} flex flex-wrap items-end gap-2`}>
         <label className="font-body text-[12px] font-bold text-ink">
           থেকে
-          <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="mt-1 block rounded-xl border border-border-base px-3 py-2 text-[13px]" />
+          <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="mt-1 block rounded-full border border-border-base/80 px-4 py-2 text-[13px]" />
         </label>
         <label className="font-body text-[12px] font-bold text-ink">
           পর্যন্ত
-          <input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="mt-1 block rounded-xl border border-border-base px-3 py-2 text-[13px]" />
+          <input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="mt-1 block rounded-full border border-border-base/80 px-4 py-2 text-[13px]" />
         </label>
         <button type="button" className={BTN} disabled={loading} onClick={() => void load(from, to)}>
           {loading ? 'আনছে…' : 'দেখুন'}
         </button>
-        <p className="w-full font-body text-[11.5px] text-muted">শুধু দেখার জন্য — এই ডাটা আপনার ডাটাবেজে কপি হয় না, আপনার নিজস্ব সেলস/লাভের হিসাবে মেশে না।</p>
+        <p className="w-full font-body text-[11.5px] text-muted">শুধু দেখার জন্য, আপনার লাভের হিসাবে মেশে না।</p>
       </div>
 
       {error && <p className="rounded-xl bg-red-50 p-3 font-body text-[12.5px] font-semibold text-danger">{error}</p>}
@@ -81,10 +80,11 @@ export default function UddoogFinanceTab() {
       {data && (
         <>
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-            {SUMMARY_LABELS.filter((s) => data.summary[s.key] !== undefined).map((s) => (
-              <div key={s.key} className={`rounded-2xl bg-gradient-to-br ${s.tone} p-3.5 text-white shadow-sh1`}>
-                <div className="font-body text-[11px] font-bold opacity-90">{s.label}</div>
-                <div className="mt-1 font-body text-[20px] font-black">{money(data.summary[s.key])}</div>
+            {SUMMARY_LABELS.filter((s) => data.summary[s.key] !== undefined).map((s, i) => (
+              <div key={s.key} className={i === 0 ? 'col-span-2 rounded-[24px] bg-brand-grad p-5 text-center text-white shadow-sh2 sm:col-span-3' : `${CARD} !p-3.5`}>
+                {i > 0 && <span className={`mb-2 block h-1.5 w-8 rounded-full bg-gradient-to-r ${s.tone}`} />}
+                <div className="font-body text-[11.5px] font-bold opacity-75">{s.label}</div>
+                <div className={`mt-0.5 font-body font-black ${i === 0 ? 'text-[32px]' : 'text-[20px]'}`}>{money(data.summary[s.key])}</div>
               </div>
             ))}
           </div>

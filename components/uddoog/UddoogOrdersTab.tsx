@@ -12,10 +12,8 @@ import {
   setUddoogOrdersEnabled,
   type UddoogOrderRowView,
 } from '@/app/actions/uddoogOrders';
+import { PAD as CARD, BTN, BTN_LIGHT } from './ui';
 
-const CARD = 'rounded-2xl border border-border-base bg-white p-4 shadow-sh1';
-const BTN = 'rounded-xl bg-brand-light px-3.5 py-2 font-body text-[12.5px] font-bold text-white transition active:scale-[0.97] disabled:opacity-50';
-const BTN_LIGHT = 'rounded-xl border border-border-base bg-white px-3.5 py-2 font-body text-[12.5px] font-bold text-ink transition active:scale-[0.97] disabled:opacity-50';
 
 const STATUS_BN: Record<string, string> = {
   pending: 'পেন্ডিং',
@@ -37,7 +35,21 @@ function Chip({ children, tone }: { children: React.ReactNode; tone: 'green' | '
   return <span className={`inline-block rounded-full px-2.5 py-1 font-body text-[11px] font-extrabold ${t}`}>{children}</span>;
 }
 
-export default function UddoogOrdersTab({ initialEnabled }: { initialEnabled: boolean }) {
+type Group = 'issue' | 'todo' | 'sent';
+const GROUPS: { id: Group; label: string; bar: string }[] = [
+  { id: 'issue', label: 'সমস্যা', bar: 'bg-danger' },
+  { id: 'todo', label: 'পাঠানো বাকি', bar: 'bg-warn' },
+  { id: 'sent', label: 'পাঠানো', bar: 'bg-success' },
+];
+function groupOf(r: UddoogOrderRowView): Group {
+  const closed = r.status === 'rejected' || r.status === 'cancelled';
+  const s = r.link?.state;
+  if (s === 'failed' || s === 'uncertain' || (s === 'sent' && closed)) return 'issue';
+  return s === 'sent' || s === 'pushing' || closed ? 'sent' : 'todo';
+}
+
+export default function UddoogOrdersTab({ initialEnabled, onEnabledChange }: { initialEnabled: boolean; onEnabledChange: (v: boolean) => void }) {
+  const [filter, setFilter] = useState<Group | null>(null);
   const { showToast } = useToast();
   const [enabled, setEnabled] = useState(initialEnabled);
   const [rows, setRows] = useState<UddoogOrderRowView[] | null>(null);
@@ -69,6 +81,7 @@ export default function UddoogOrdersTab({ initialEnabled }: { initialEnabled: bo
     setBusy(null);
     if (r.ok) {
       setEnabled(next);
+      onEnabledChange(next);
       showToast(next ? 'অর্ডার সংযোগ চালু' : 'অর্ডার সংযোগ বন্ধ');
     } else showToast(r.message || 'ব্যর্থ');
   }
@@ -104,9 +117,21 @@ export default function UddoogOrdersTab({ initialEnabled }: { initialEnabled: bo
             <span className={`absolute top-1 h-6 w-6 rounded-full bg-white shadow transition-all ${enabled ? 'left-7' : 'left-1'}`} />
           </button>
         </div>
-        <div className="rounded-xl bg-amber-50 p-3 font-body text-[12px] leading-relaxed text-amber-900">
-          ⚠️ সুইচ চালুর আগে Uddoog-এর কাছে জেনে নিন: Pending অর্ডার কি নিজে চলে যায়? অ্যাডভান্স ৳২০০ কীভাবে ধরে? নইলে কাস্টমারের কাছ থেকে পুরো টাকা চাওয়া হতে পারে।
-        </div>
+        <details className="rounded-[18px] bg-amber-50 p-3 font-body text-[12px] leading-relaxed text-amber-900">
+          <summary className="cursor-pointer font-extrabold">⚠️ চালু করার আগে পড়ুন</summary>
+          সুইচ চালুর আগে Uddoog-এর কাছে জেনে নিন: Pending অর্ডার কি নিজে চলে যায়? অ্যাডভান্স ৳২০০ কীভাবে ধরে? নইলে কাস্টমারের কাছ থেকে পুরো টাকা চাওয়া হতে পারে।
+        </details>
+      </div>
+
+      <div className="grid grid-cols-3 gap-2">
+        {GROUPS.map((g) => (
+          <button key={g.id} type="button" aria-pressed={filter === g.id} onClick={() => setFilter(filter === g.id ? null : g.id)}
+            className={`${CARD} !p-3 text-center ${filter === g.id ? 'ring-2 ring-brand-light' : ''}`}>
+            <div className="font-body text-[22px] font-black text-ink">{rows?.filter((r) => groupOf(r) === g.id).length ?? '…'}</div>
+            <div className="font-body text-[11px] font-bold text-muted">{g.label}</div>
+            <div className={`mx-auto mt-1.5 h-1 w-8 rounded-full ${g.bar}`} />
+          </button>
+        ))}
       </div>
 
       <div className="flex items-center justify-between">
@@ -120,7 +145,7 @@ export default function UddoogOrdersTab({ initialEnabled }: { initialEnabled: bo
       {!rows && !error && <p className="text-center font-body text-[13px] text-muted">লোড হচ্ছে…</p>}
       {rows && rows.length === 0 && <div className={`${CARD} text-center font-body text-[13px] text-muted`}>এখনো কোনো অর্ডারে Uddoog-জোড়া আইটেম নেই।</div>}
 
-      {rows?.map((r) => (
+      {rows && GROUPS.flatMap((g) => rows.filter((r) => groupOf(r) === g.id && (!filter || filter === g.id))).map((r) => (
         <OrderCard key={r.orderId} r={r} enabled={enabled} onChanged={load} toast={showToast} />
       ))}
     </div>
@@ -161,7 +186,8 @@ function OrderCard({ r, enabled, onChanged, toast }: { r: UddoogOrderRowView; en
   }
 
   return (
-    <div className={CARD}>
+    <div className={`${CARD} relative overflow-hidden`}>
+      <span className={`absolute inset-y-0 left-0 w-1.5 ${GROUPS.find((g) => g.id === groupOf(r))?.bar}`} />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <div className="font-body text-[14px] font-black text-ink">{r.orderNum}</div>

@@ -2,7 +2,7 @@
 // বিশুদ্ধ ফাংশন, কোনো নেটওয়ার্ক/ডাটাবেজ নেই। নিয়ম: বাড়তি প্রচারণা ছাড়া কোনো লাইন হারাবে না —
 // চিনতে না পারলে বিবরণেই থাকবে।
 
-export const UDDOOG_DEFAULT_WARRANTY = '৭ দিনের রিপ্লেসমেন্ট ওয়ারেন্টি';
+export const UDDOOG_DEFAULT_WARRANTY = '7 Days Replacement Warranty';
 
 export interface UddoogContent {
   desc: string;

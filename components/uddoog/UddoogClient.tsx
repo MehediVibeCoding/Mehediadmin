@@ -25,12 +25,10 @@ import {
   type UddoogOverview,
 } from '@/app/actions/uddoog';
 import type { MatchSuggestion } from '@/lib/uddoogSync';
+import { PAD as CARD, BTN, BTN_LIGHT, SEG, segItem } from './ui';
 
 type Tab = 'conn' | 'match' | 'import' | 'linked';
 
-const CARD = 'rounded-2xl border border-border-base bg-white p-4 shadow-sh1';
-const BTN = 'rounded-xl bg-brand-light px-4 py-2.5 font-body text-[13px] font-bold text-white transition active:scale-[0.97] disabled:opacity-50';
-const BTN_LIGHT = 'rounded-xl border border-border-base bg-white px-4 py-2.5 font-body text-[13px] font-bold text-ink transition active:scale-[0.97] disabled:opacity-50';
 
 function fmtTime(iso: string): string {
   try {
@@ -60,24 +58,24 @@ export default function UddoogClient({ initial }: { initial: UddoogOverview }) {
   }, []);
 
   const tabs: { id: Tab; label: string; badge?: number }[] = [
-    { id: 'conn', label: 'সংযোগ' },
+    { id: 'conn', label: 'স্টক' },
+    { id: 'import', label: 'নতুন আনুন', badge: ov.importable },
     { id: 'match', label: 'মেলান', badge: ov.localUnlinked },
-    { id: 'import', label: 'ইমপোর্ট', badge: ov.importable },
     { id: 'linked', label: 'জোড়া', badge: ov.linked },
   ];
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-4 gap-1.5 rounded-2xl bg-surface-muted p-1.5">
+      <div className={SEG}>
         {tabs.map((t) => (
           <button
             key={t.id}
             type="button"
             onClick={() => setTab(t.id)}
-            className={`rounded-xl px-1 py-2 font-body text-[12.5px] font-extrabold transition ${tab === t.id ? 'bg-white text-ink shadow-sh1' : 'text-muted'}`}
+            className={segItem(tab === t.id)}
           >
             {t.label}
-            {typeof t.badge === 'number' && t.badge > 0 && <span className="ml-1 text-[10.5px] text-brand-light">{t.badge}</span>}
+            {typeof t.badge === 'number' && t.badge > 0 && <span className="ml-1 text-[10px] opacity-70">{t.badge}</span>}
           </button>
         ))}
       </div>
@@ -145,7 +143,9 @@ function ConnTab({ ov, reload, toast }: { ov: UddoogOverview; reload: () => Prom
         </div>
         {error && <p className="rounded-xl bg-red-50 p-3 font-body text-[12.5px] font-semibold text-danger">{error}</p>}
 
-        <div className="flex items-end gap-2 border-t border-border-base pt-3">
+        <details className="border-t border-border-base pt-3">
+        <summary className="cursor-pointer font-body text-[12.5px] font-extrabold text-ink">⚙️ সেফটি বাফার (এখন {ov.buffer})</summary>
+        <div className="mt-2 flex items-end gap-2">
           <label className="flex-1 font-body text-[12.5px] font-bold text-ink">
             সেফটি বাফার (Uddoog স্টক থেকে এতটা বাদ দিয়ে সাইটে দেখাবে)
             <input
@@ -154,7 +154,7 @@ function ConnTab({ ov, reload, toast }: { ov: UddoogOverview; reload: () => Prom
               max={50}
               value={buffer}
               onChange={(e) => setBuffer(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-border-base px-3 py-2 text-[14px]"
+              className="mt-1 w-full rounded-full border border-border-base/80 bg-white px-4 py-2.5 text-[14px]"
             />
           </label>
           <button
@@ -169,6 +169,7 @@ function ConnTab({ ov, reload, toast }: { ov: UddoogOverview; reload: () => Prom
         <p className="font-body text-[12px] leading-relaxed text-muted">
           যেমন বাফার ২ হলে Uddoog-এ ২ পিস থাকলে আপনার সাইটে স্টক শেষ দেখাবে, ৫ পিস থাকলে ৩ দেখাবে।
         </p>
+        </details>
       </div>
 
       {ov.lastRun && (
@@ -188,10 +189,6 @@ function ConnTab({ ov, reload, toast }: { ov: UddoogOverview; reload: () => Prom
             {report.stockMin !== null && <> · সর্বনিম্ন {report.stockMin}, সর্বোচ্চ {report.stockMax}</>}
           </p>
           <p>আলাদা আলাদা স্টক মান: <b>{report.distinctStockValues}</b> — সবচেয়ে বেশি: {report.topStockValues.map((t) => `${t.value} (${t.count}টা)`).join(', ') || '—'}</p>
-          <details>
-            <summary className="cursor-pointer font-bold text-brand-light">প্রথম প্রোডাক্টের কাঁচা ডাটা (কোনো গোপন তথ্য নেই)</summary>
-            <pre className="mt-2 max-h-72 overflow-auto rounded-xl bg-surface-muted p-3 text-[11px]">{JSON.stringify(report.sample, null, 2)}</pre>
-          </details>
         </div>
       )}
     </div>
@@ -200,7 +197,7 @@ function ConnTab({ ov, reload, toast }: { ov: UddoogOverview; reload: () => Prom
 
 function Stat({ n, label }: { n: number; label: string }) {
   return (
-    <div>
+    <div className="rounded-[18px] bg-surface-muted/70 p-3">
       <div className="font-body text-[22px] font-black text-ink">{n}</div>
       <div className="font-body text-[11.5px] font-semibold text-muted">{label}</div>
     </div>
@@ -293,7 +290,7 @@ function MatchCard({ s, onLink, onSkip }: { s: MatchSuggestion; onLink: (localId
           value={q}
           onChange={(e) => void search(e.target.value)}
           placeholder="Uddoog-এ নাম দিয়ে খুঁজুন…"
-          className="w-full rounded-xl border border-border-base px-3 py-2 font-body text-[13px]"
+          className="w-full rounded-full border border-border-base/80 bg-white px-4 py-2.5 font-body text-[13px]"
         />
         {hits.map((h) => (
           <CandidateRow key={h.uddoogProductId} name={h.name} thumb={h.thumbnail} price={h.sellingPrice} stock={h.stock} busy={busyId === h.uddoogProductId} onPick={() => pick(h.uddoogProductId)} />
@@ -404,12 +401,11 @@ function ImportTab({ toast, reload }: { toast: (m: string) => void; reload: () =
   return (
     <div className="space-y-3">
       <div className={`${CARD} space-y-3`}>
-        <p className="font-body text-[12.5px] leading-relaxed text-muted">
-          যেগুলো বাছাই করবেন সেগুলো আপনার সাইটে প্রোডাক্ট হিসেবে যোগ হবে (ছবি আপনার R2-এর আলাদা ফোল্ডারে কপি হয়)। &quot;অটো&quot; বাছলে নাম দেখে ক্যাটাগরি বসবে; যেটা বোঝা যাবে না সেটা ইমপোর্ট না হয়ে সমস্যার তালিকায় আসবে।
-          ইমপোর্ট চলাকালীন পেজ খোলা রাখুন। দাম: কেনা দাম + ৳{profit} মুনাফা (Uddoog-এর সীমার ভেতরে); কেনা দাম না পেলে Uddoog-এর selling price-ই বসে।
+        <p className="font-body text-[12px] font-semibold text-muted">
+          দাম: কেনা দাম + ৳{profit}। ইমপোর্ট শেষ না হওয়া পর্যন্ত পেজ খোলা রাখুন।
         </p>
         <div className="flex flex-wrap items-center gap-2">
-          <select value={cat} onChange={(e) => setCat(e.target.value)} className="rounded-xl border border-border-base px-3 py-2 font-body text-[13px]">
+          <select value={cat} onChange={(e) => setCat(e.target.value)} className="rounded-full border border-border-base/80 bg-white px-4 py-2.5 font-body text-[13px]">
             <option value="">ক্যাটাগরি বাছাই…</option>
             <option value="auto">অটো (নাম দেখে)</option>
             {cats.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
@@ -418,7 +414,7 @@ function ImportTab({ toast, reload }: { toast: (m: string) => void; reload: () =
             value={search}
             onChange={(e) => { setSearch(e.target.value); setPage(1); }}
             placeholder="নাম দিয়ে খুঁজুন…"
-            className="min-w-[140px] flex-1 rounded-xl border border-border-base px-3 py-2 font-body text-[13px]"
+            className="min-w-[140px] flex-1 rounded-full border border-border-base/80 bg-white px-4 py-2.5 font-body text-[13px]"
           />
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -540,7 +536,7 @@ function LinkedTab({ toast, reload }: { toast: (m: string) => void; reload: () =
         <div key={r.localId} className={`${CARD} !p-3`}>
           <div className="break-words font-body text-[13.5px] font-extrabold text-ink">{r.localName}</div>
           <div className="break-words font-body text-[11.5px] text-muted">Uddoog: {r.uddoogName}</div>
-          <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 font-body text-[12.5px]">
+          <div className="mt-2 flex flex-wrap items-center gap-1.5 font-body text-[12px] [&>span]:rounded-full [&>span]:bg-surface-muted [&>span]:px-2.5 [&>span]:py-1">
             <span>সাইটে স্টক: <b>{r.localStock}</b></span>
             <span>Uddoog স্টক: <b>{r.uddoogStock ?? '?'}</b></span>
             <span>দেখানো উচিত: <b>{r.shouldShow ?? '?'}</b></span>

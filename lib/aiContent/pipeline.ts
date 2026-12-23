@@ -63,19 +63,37 @@ async function loadSource(productId: number) {
 const sourceBlock = (supplier: string, hits: SearchHit[]) =>
   `<SUPPLIER>\n${supplier}\n</SUPPLIER>\n<WEB>\n${hits.map((h) => `[${h.url}] ${h.title}\n${h.content}`).join('\n\n') || 'নেই'}\n</WEB>`;
 
-const flagOf = (notes: Note[]): Flag => (notes.some((n) => n.level === 'red') ? 'red' : notes.length ? 'yellow' : 'green');
+const flagOf = (notes: Note[]): Flag => (notes.some((n) => n.level === 'red') ? 'red' : notes.some((n) => !/বক্সের তথ্য/.test(n.text)) ? 'yellow' : 'green');
 
 /** সমস্যা থাকলে লেখককে একবার শুধরানোর সুযোগ, তারপর অনুমোদনের তালিকায় */
 async function finish(job: Job, notes: Note[], extra: Record<string, unknown> = {}) {
-  const fixable = notes.filter((n) => !/পাওয়া যায়নি|অডিট হয়নি/.test(n.text));
+  const fixable = notes.filter((n) => n.level === 'red');
   if (fixable.length && job.revisions < 1) {
     await save(job.product_id, {
       status: 'queued', revisions: job.revisions + 1, attempts: 0,
-      feedback: fixable.map((n) => n.text).join('\n'), ...extra,
+      feedback: fixable.map((n) => n.text).join('\n'), notes, ...extra,
     });
     return;
   }
   await save(job.product_id, { status: 'ready', flag: flagOf(notes), notes, feedback: null, error: null, ...extra });
+}
+
+const NO_POWER = /power\s*bank|পাওয়ার ব্যাংক/i;
+const RAW_KEYS: Record<string, keyof ProductContent> = {
+  nameBn: 'name_bn', hero: 'desc_text', features: 'features', specs: 'specs', quickSpecs: 'quick_specs_text', packaging: 'packaging_content',
+  powerInfo: 'power_info', infoBoxes: 'info_boxes', faqs: 'faqs', metaTitle: 'meta_title', metaDescription: 'meta_description', ogDescription: 'og_description',
+};
+const opening = (s: string) => s.trim().split(/\s+/).slice(0, 4).join(' ');
+
+/** একই ক্যাটাগরির অন্য খসড়ার হিরোর প্রথম বাক্য, যাতে শুরুটা আলাদা হয় */
+async function otherOpenings(productId: number, cat: string): Promise<string[]> {
+  const db = createServiceRoleClient();
+  const { data: jobs } = await db.from(JOBS).select('product_id, draft').not('draft', 'is', null).neq('product_id', productId).order('updated_at', { ascending: false }).limit(40);
+  if (!jobs?.length) return [];
+  const { data: same } = await db.from('custom_products').select('id').eq('cat', cat).in('id', jobs.map((j) => j.product_id));
+  const ids = new Set((same || []).map((p) => Number(p.id)));
+  return jobs.filter((j) => ids.has(Number(j.product_id)))
+    .map((j) => String((j.draft as ProductContent).desc_text || '').split(/[।?!\n]/)[0].trim()).filter(Boolean).slice(0, 8);
 }
 
 async function writeStep(job: Job, cfg: AiConfig, deadline: number): Promise<StepResult> {
@@ -95,10 +113,12 @@ async function writeStep(job: Job, cfg: AiConfig, deadline: number): Promise<Ste
   const models = pickModels(await listGeminiModels(), cfg.model1, cfg.model2);
   if (!models.length) throw new Error('helium বা hydrogen মডেল পাওয়া যায়নি। সেটিংসে মডেলের নাম লিখুন।');
 
+  const avoid = await otherOpenings(job.product_id, String(product.cat || ''));
   const user = [
+    avoid.length ? `<AVOID_OPENINGS>\n${avoid.join('\n')}\n</AVOID_OPENINGS>` : '',
     sourceBlock(supplier, hits),
     `<OWNER_NOTES>\n${cfg.rules}\n</OWNER_NOTES>`,
-    job.feedback && job.draft ? `আগের খসড়ার এই সমস্যাগুলো ঠিক করে পুরো JSON আবার দাও:\n${job.feedback}\n<PREVIOUS>${JSON.stringify(job.draft)}</PREVIOUS>` : '',
+    job.feedback && job.draft ? `আগের খসড়ার শুধু নিচের সমস্যাগুলো ঠিক করো। JSON-এ কেবল যে অংশ বদলেছ সেই key দাও, বাকিগুলো বাদ দাও:\n${job.feedback}\n<PREVIOUS>${JSON.stringify(job.draft)}</PREVIOUS>` : '',
   ].filter(Boolean).join('\n\n');
 
   let raw: Record<string, unknown> | null = null;
@@ -129,6 +149,13 @@ async function writeStep(job: Job, cfg: AiConfig, deadline: number): Promise<Ste
   }
 
   const draft = normalizeDraft(raw, String(product.warranty || ''));
+  // শুধরানোর সময় মডেল যে অংশ দেয়নি, সেটা আগের খসড়া থেকেই থাকে
+  if (job.feedback && job.draft) {
+    for (const [rawKey, key] of Object.entries(RAW_KEYS)) {
+      if (!(rawKey in raw)) Object.assign(draft, { [key]: job.draft[key] });
+    }
+  }
+  if (NO_POWER.test(String(product.name))) draft.power_info = '';
   if (!draft.desc_text) throw new Error('মডেল বিবরণ দেয়নি');
   const patch = { draft, research: hits, writer_model: used, attempts: 0, error: null, base_hash: contentHash(product) };
   if (cfg.audit) {
@@ -145,9 +172,12 @@ async function auditStep(job: Job, deadline: number): Promise<StepResult> {
   const hits = job.research || [];
   const draft = job.draft as ProductContent;
   const notes = checkDraft(draft, `${supplier}\n${hits.map((h) => h.content).join('\n')}`);
+  if (opening(draft.desc_text) && (await otherOpenings(job.product_id, String(product.cat || ''))).some((o) => opening(o) === opening(draft.desc_text))) {
+    notes.push({ level: 'yellow', text: 'হিরোর শুরুটা অন্য একটা প্রোডাক্টের মতো' });
+  }
   let auditor: string | null = AUDITOR_MODEL;
   try {
-    const r = await cloudflareJson(AUDITOR_SYSTEM, `${sourceBlock(supplier, hits)}\n<DRAFT>${JSON.stringify(draft)}</DRAFT>`, deadline - Date.now());
+    const r = await cloudflareJson(AUDITOR_SYSTEM, `${sourceBlock(supplier, hits)}\n<DRAFT>${JSON.stringify({ ...draft, specs: Object.fromEntries(Object.entries(draft.specs).filter(([k]) => k !== 'Warranty')) })}</DRAFT>`, deadline - Date.now());
     const items = (v: unknown) => (Array.isArray(v) ? v.map((x) => String(x).slice(0, 240)).filter(Boolean).slice(0, 5) : []);
     items(r.contradictions).forEach((t) => notes.push({ level: 'red', text: `উল্টো তথ্য: ${t}` }));
     items(r.unsupported).forEach((t) => notes.push({ level: 'red', text: `সোর্সে নেই: ${t}` }));
@@ -167,17 +197,34 @@ export async function processNextStep(): Promise<StepResult> {
   const pause = await getUddoogSetting<string | null>('ai_pause_until', null);
   if (pause && Date.parse(pause) > Date.now()) return { state: 'paused', message: 'মডেলের সীমা শেষ, একটু পরে আবার চলবে।' };
 
-  const { data, error } = await createServiceRoleClient().rpc('claim_uddoog_ai_job');
+  const db = createServiceRoleClient();
+  // একবারে একটাই কাজ, নইলে অটো ও হাতে চালানো একসাথে মডেলের সীমা খেয়ে ফেলে
+  const { data: active } = await db.from(JOBS).select('product_id').in('status', ['queued', 'written']).is('error', null).gt('locked_until', new Date().toISOString()).limit(1);
+  if (active?.length) return { state: 'idle', message: 'পেছনে একটা লেখা এখন চলছে।' };
+
+  const { data, error } = await db.rpc('claim_uddoog_ai_job');
   if (error) return { state: 'error', message: error.message };
   const job = (data as Job[] | null)?.[0];
-  if (!job) return { state: 'idle', message: 'লাইনে আর কিছু নেই।' };
+  if (!job) {
+    const { count } = await db.from(JOBS).select('product_id', { count: 'exact', head: true }).in('status', ['queued', 'written']);
+    return { state: 'idle', message: count ? 'বাকিগুলো একটু পরে আবার চেষ্টা হবে।' : 'লাইনে আর কিছু নেই।' };
+  }
+  await db.from(JOBS).update({ error: null }).eq('product_id', job.product_id);
 
   try {
     return job.status === 'written' ? await auditStep(job, deadline) : await writeStep(job, await getAiConfig(), deadline);
   } catch (e) {
     const message = (e instanceof Error ? e.message : String(e)).slice(0, 300);
     const attempts = job.attempts + 1;
-    await save(job.product_id, { attempts, error: message, ...(attempts >= 3 ? { status: 'failed' } : {}) });
+    // Google ব্যস্ত বা সময় শেষ হলে ৫ মিনিট পরে আবার, বেশি সুযোগসহ
+    const busy = /HTTP (429|500|502|503|504)|সময় শেষ|সংযোগ ব্যর্থ/.test(message);
+    const giveUp = attempts >= (busy ? 12 : 3);
+    const keep: Record<string, unknown> = !giveUp
+      ? { locked_until: busy ? new Date(Date.now() + 5 * 60_000).toISOString() : null }
+      : job.draft
+        ? { status: 'ready', flag: 'red', feedback: null, notes: [...(job.notes || []), { level: 'red', text: `শুধরানো শেষ হয়নি, আগের খসড়াটা দেখে নিন। ${job.feedback || ''}` }] }
+        : { status: 'failed' };
+    await save(job.product_id, { attempts, error: message, ...keep });
     return { state: 'error', message };
   }
 }

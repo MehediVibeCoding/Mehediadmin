@@ -3,18 +3,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useToast } from '@/components/admin/Toast';
 import {
-  enqueueAi, getAiDetail, getAiState, publishAi, removeAiJob, revertAi, runAiStep, saveAiConfig, saveAiDraft, testAiConnections,
+  enqueueAi, getAiDetail, getAiState, publishAi, publishAllGreen, removeAiJob, revertAi, runAiStep, saveAiConfig, saveAiDraft, testAiConnections,
   type AiDetail, type AiRow,
 } from '@/app/actions/aiContent';
 import type { AiConfig, ProductContent } from '@/lib/aiContent/types';
+import { CARD, CARD as BOX, BTN as PRIMARY, BTN_LIGHT as GHOST } from './ui';
 
-type View = 'review' | 'queue' | 'done' | 'settings';
+type View = 'review' | 'queue' | 'new' | 'done' | 'settings';
+
+const friendly = (e: string) =>
+  /HTTP (429|503)/.test(e) ? 'Google এখন ব্যস্ত, নিজে থেকেই আবার চেষ্টা হবে' : /সময় শেষ|সংযোগ ব্যর্থ/.test(e) ? 'উত্তর আসতে দেরি হয়েছে, আবার চেষ্টা হবে' : e.slice(0, 120);
 type State = { config: AiConfig; rows: AiRow[] };
 
-const CARD = 'rounded-2xl border border-border-base bg-white shadow-sh1';
-const BTN = 'rounded-xl px-4 py-2.5 font-body text-[13px] font-extrabold transition active:scale-[0.97] disabled:opacity-50';
-const PRIMARY = `${BTN} bg-brand-grad text-white shadow-sh2`;
-const GHOST = `${BTN} border border-border-base bg-white text-ink`;
 const FIELD = 'w-full rounded-xl border border-border-base bg-white p-3 font-body text-[14px] leading-relaxed text-ink outline-none focus:border-brand-light';
 
 const FLAG = {
@@ -25,6 +25,8 @@ const FLAG = {
 const STATUS: Record<AiRow['status'], string> = {
   new: 'লাইনে নেই', queued: 'লেখার অপেক্ষায়', written: 'অডিটের অপেক্ষায়', ready: 'অনুমোদনের অপেক্ষায়', published: 'প্রকাশিত', failed: 'ব্যর্থ',
 };
+
+const STAGE = { writing: '✍️ এখন লেখা হচ্ছে', auditing: '🔍 এখন যাচাই হচ্ছে', waiting: '⏳ একটু পরে আবার' };
 
 function Switch({ on, onClick, label, sub }: { on: boolean; onClick: () => void; label: string; sub: string }) {
   return (
@@ -118,7 +120,7 @@ function Detail({ row, reload }: { row: AiRow; reload: () => Promise<void> }) {
     setBusy(true);
     try {
       const r = await fn();
-      showToast(r.message);
+      showToast(r.message === 'প্রোডাক্টে বসেছে' ? 'প্রোডাক্টে বসেছে। লাইভ করতে “প্রকাশ করুন” চাপুন' : r.message);
       if (r.ok) { setForm(null); await reload(); await load(); }
     } catch {
       showToast('সংযোগ ব্যর্থ, আবার চেষ্টা করুন');
@@ -171,9 +173,9 @@ function Detail({ row, reload }: { row: AiRow; reload: () => Promise<void> }) {
           <>
             {row.status === 'ready' && <button type="button" disabled={busy} className={PRIMARY} onClick={publish}>✓ প্রোডাক্টে বসান</button>}
             {d && ['ready', 'published'].includes(row.status) && <button type="button" className={GHOST} onClick={() => setForm(toForm(d))}>✎ হাতে ঠিক করুন</button>}
-            <button type="button" disabled={busy} className={GHOST} onClick={() => act(() => enqueueAi([row.productId]))}>↻ আবার লেখাও</button>
+            <button type="button" disabled={busy} className={GHOST} onClick={() => (!d || window.confirm('এই খসড়া মুছে নতুন করে লেখা হবে। করব?')) && act(() => enqueueAi([row.productId]))}>↻ আবার লেখাও</button>
             {detail.canRevert && <button type="button" disabled={busy} className={GHOST} onClick={() => act(() => revertAi(row.productId))}>↩ আগের লেখা ফেরত</button>}
-            {['queued', 'written', 'failed'].includes(row.status) && <button type="button" disabled={busy} className={GHOST} onClick={() => act(() => removeAiJob(row.productId))}>লাইন থেকে সরান</button>}
+            {['queued', 'written', 'failed'].includes(row.status) && <button type="button" disabled={busy} className={GHOST} onClick={() => window.confirm('লাইন থেকে সরাবেন? অপ্রকাশিত খসড়া মুছে যাবে।') && act(() => removeAiJob(row.productId))}>লাইন থেকে সরান</button>}
           </>
         )}
       </div>
@@ -184,7 +186,7 @@ function Detail({ row, reload }: { row: AiRow; reload: () => Promise<void> }) {
 export default function UddoogAiTab() {
   const { showToast } = useToast();
   const [state, setState] = useState<State | null>(null);
-  const [view, setView] = useState<View>('queue');
+  const [view, setView] = useState<View>('review');
   const [open, setOpen] = useState<number | null>(null);
   const [picked, setPicked] = useState<number[]>([]);
   const [limit, setLimit] = useState(30);
@@ -199,6 +201,14 @@ export default function UddoogAiTab() {
     try { setState(await getAiState()); } catch { showToast('তালিকা আনা যায়নি'); }
   }, [showToast]);
   useEffect(() => { reload(); return () => { stop.current = true; }; }, [reload]);
+
+  // পেছনে কাজ চললে তালিকা নিজে থেকে তাজা থাকে
+  const auto = state?.config.auto;
+  useEffect(() => {
+    if (!auto) return;
+    const t = setInterval(reload, 30_000);
+    return () => clearInterval(t);
+  }, [auto, reload]);
 
   if (!state) return <div className={`${CARD} p-6 text-center font-body text-[13px] text-muted`}>লোড হচ্ছে…</div>;
   const { config, rows } = state;
@@ -240,47 +250,43 @@ export default function UddoogAiTab() {
   };
 
   const inView = rows.filter((r) =>
-    view === 'review' ? r.status === 'ready' : view === 'done' ? r.status === 'published' : ['new', 'queued', 'written', 'failed'].includes(r.status),
+    view === 'review' ? r.status === 'ready' : view === 'done' ? r.status === 'published' : view === 'new' ? r.status === 'new' : ['queued', 'written', 'failed'].includes(r.status),
   ).filter((r) => r.name.toLowerCase().includes(search.trim().toLowerCase()));
   if (view === 'review') {
     const rank = { red: 0, yellow: 1, green: 2 };
     inView.sort((a, b) => rank[a.flag ?? 'yellow'] - rank[b.flag ?? 'yellow']);
   }
-  const newIds = rows.filter((r) => r.status === 'new').map((r) => r.productId);
+  const toggle = (id: number) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+  const green = rows.filter((r) => r.status === 'ready' && r.flag === 'green').length;
+  const publishGreen = async () => {
+    if (!window.confirm(`সবুজ চিহ্নের ${Math.min(green, 50)}টা খসড়া প্রোডাক্টে বসবে। করব?`)) return;
+    setRunning(true);
+    try { showToast((await publishAllGreen()).message); await reload(); }
+    catch { showToast('সংযোগ ব্যর্থ, আবার চেষ্টা করুন'); }
+    finally { setRunning(false); }
+  };
 
   return (
     <div className="space-y-3">
-      <div className="overflow-hidden rounded-2xl bg-brand-grad p-4 text-white shadow-sh2">
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <div className="font-body text-[16px] font-black">AI লেখক</div>
-            <div className="font-body text-[11.5px] font-semibold opacity-85">লেখে, অডিট করে, আপনার অনুমোদনের অপেক্ষায় রাখে</div>
-          </div>
-          <button type="button" onClick={running ? () => { stop.current = true; setLog('চলতি ধাপ শেষ হলে থামবে…'); } : run}
-            className="shrink-0 rounded-xl bg-white px-4 py-2.5 font-body text-[13px] font-black text-brand-primary active:scale-[0.97]">
-            {running ? '■ থামান' : '▶ এখন চালান'}
-          </button>
-        </div>
-        <div className="mt-3 grid grid-cols-3 gap-2 text-center">
-          {([['লাইনে', count(['queued', 'written'])], ['অনুমোদনে', count(['ready'])], ['প্রকাশিত', count(['published'])]] as const).map(([l, n]) => (
-            <div key={l} className="rounded-xl bg-white/15 py-2">
-              <div className="font-body text-[20px] font-black">{n}</div>
-              <div className="font-body text-[11px] font-bold opacity-85">{l}</div>
-            </div>
+      <div className={`${BOX} p-4`}>
+        <Switch on={config.auto} onClick={() => setCfg({ auto: !config.auto })}
+          label={config.auto ? '🟢 নিজে নিজে চলছে' : '⚪ অটো বন্ধ'} sub={config.auto ? 'পেজ বন্ধ থাকলেও লাইনের লেখাগুলো হতে থাকবে' : 'চালু করলে আর বসে থাকতে হবে না'} />
+        <div className="grid grid-cols-4 gap-1.5 border-t border-border-base/60 pt-3">
+          {([['new', '📦', 'নতুন', count(['new'])], ['queue', '✍️', 'লাইনে', count(['queued', 'written', 'failed'])], ['review', '👀', 'অনুমোদন', count(['ready'])], ['done', '✅', 'প্রকাশিত', count(['published'])]] as const).map(([id, icon, label, n]) => (
+            <button key={id} type="button" onClick={() => { setView(id); setOpen(null); setLimit(30); }}
+              className={`rounded-[18px] py-2.5 text-center transition active:scale-[0.97] ${view === id ? 'bg-brand-grad text-white shadow-sh2' : 'bg-surface-muted text-ink'}`}>
+              <div className="text-[15px]">{icon}</div>
+              <div className="font-body text-[18px] font-black">{n}</div>
+              <div className="font-body text-[10.5px] font-bold opacity-80">{label}</div>
+            </button>
           ))}
         </div>
-        {log && <div className="mt-2 break-words font-body text-[12px] font-semibold opacity-90">{log}</div>}
-      </div>
-
-      <div className={`${CARD} px-4`}>
-        <Switch on={config.auto} onClick={() => setCfg({ auto: !config.auto })} label="পেছনে অটো চলবে" sub="পেজ বন্ধ থাকলেও প্রতি ২ মিনিটে এক ধাপ" />
-      </div>
-
-      <div className="grid grid-cols-4 gap-1.5 rounded-2xl bg-surface-muted p-1.5">
-        {([['queue', 'লাইন'], ['review', 'অনুমোদন'], ['done', 'প্রকাশিত'], ['settings', 'সেটিংস']] as const).map(([id, label]) => (
-          <button key={id} type="button" onClick={() => { setView(id); setOpen(null); setLimit(30); }}
-            className={`rounded-xl py-2.5 font-body text-[12.5px] font-extrabold ${view === id ? 'bg-white text-ink shadow-sh1' : 'text-muted'}`}>{label}</button>
-        ))}
+        {count(['failed']) > 0 && <div className="mt-2 rounded-xl bg-red-50 px-3 py-2 font-body text-[12px] font-bold text-red-700">{count(['failed'])}টা ব্যর্থ। লাইনে খুলে “আবার লেখাও” চাপুন।</div>}
+        {log && <div className="mt-2 break-words font-body text-[12px] font-semibold text-muted">{friendly(log)}</div>}
+        <div className="mt-3 flex gap-2">
+          <button type="button" onClick={running ? () => { stop.current = true; setLog('চলতি ধাপ শেষ হলে থামবে…'); } : run} className={`${GHOST} flex-1`}>{running ? '■ থামান' : '▶ এখনই চালান'}</button>
+          <button type="button" aria-label="সেটিংস" onClick={() => setView(view === 'settings' ? 'review' : 'settings')} className={GHOST}>⚙️</button>
+        </div>
       </div>
 
       {view === 'settings' ? (
@@ -317,13 +323,13 @@ export default function UddoogAiTab() {
       ) : (
         <>
           <input className={FIELD} placeholder="নাম দিয়ে খুঁজুন" value={search} onChange={(e) => setSearch(e.target.value)} />
-          {view === 'queue' && (
+          {view === 'new' && (
             <div className="flex flex-wrap gap-2">
-              <button type="button" className={PRIMARY} disabled={!picked.length} onClick={() => enqueue(picked)}>বাছাইগুলো লাইনে ({picked.length})</button>
-              <button type="button" className={GHOST} disabled={!newIds.length} onClick={() => enqueue(newIds)}>বাকি সব লাইনে ({newIds.length})</button>
+              <button type="button" className={GHOST} disabled={!inView.length} onClick={() => setPicked(picked.length ? [] : inView.map((r) => r.productId))}>{picked.length ? 'বাছাই মুছুন' : `সব বাছাই (${inView.length})`}</button>
+              <button type="button" className={`${PRIMARY} flex-1`} disabled={!picked.length} onClick={() => enqueue(picked)}>✓ ওকে, লাইনে নিন ({picked.length})</button>
             </div>
           )}
-          {view === 'review' && inView.length > 0 && <div className="font-body text-[12px] font-semibold text-muted">প্রোডাক্টে বসানোর পর লাইভ সাইটে পাঠাতে উপরের &quot;প্রকাশ করুন&quot; চাপুন।</div>}
+          {view === 'review' && green > 0 && <button type="button" disabled={running} className={`${PRIMARY} w-full`} onClick={publishGreen}>✓ সবুজ {green}টা একসাথে বসান</button>}
           {inView.length === 0 && <div className={`${CARD} p-6 text-center font-body text-[13px] text-muted`}>এখানে এখন কিছু নেই।</div>}
           {inView.slice(0, limit).map((r) => {
             const flag = r.status === 'ready' && r.flag ? FLAG[r.flag] : null;
@@ -331,11 +337,11 @@ export default function UddoogAiTab() {
               <div key={r.productId} className={`${CARD} relative overflow-hidden`}>
                 {flag && <span className={`absolute inset-y-0 left-0 w-1.5 ${flag.bar}`} />}
                 <div className="flex items-center gap-3 p-3 pl-4">
-                  {view === 'queue' && r.status === 'new' && (
+                  {view === 'new' && (
                     <input type="checkbox" aria-label="বাছাই" className="h-5 w-5 accent-brand-primary" checked={picked.includes(r.productId)}
-                      onChange={() => setPicked(picked.includes(r.productId) ? picked.filter((x) => x !== r.productId) : [...picked, r.productId])} />
+                      onChange={() => toggle(r.productId)} />
                   )}
-                  <button type="button" onClick={() => setOpen(open === r.productId ? null : r.productId)} className="flex min-w-0 flex-1 items-center gap-3 text-left">
+                  <button type="button" onClick={() => (view === 'new' ? toggle(r.productId) : setOpen(open === r.productId ? null : r.productId))} className="flex min-w-0 flex-1 items-center gap-3 text-left">
                     {r.image ? (
                       // eslint-disable-next-line @next/next/no-img-element
                       <img src={r.image} alt="" loading="lazy" className="h-12 w-12 shrink-0 rounded-xl border border-border-base bg-white object-contain" />
@@ -343,12 +349,12 @@ export default function UddoogAiTab() {
                     <span className="min-w-0 flex-1">
                       <span className="line-clamp-2 font-body text-[13px] font-extrabold text-ink">{r.name}</span>
                       <span className="mt-0.5 flex flex-wrap gap-1.5 font-body text-[11px] font-bold text-muted">
-                        #{r.productId} · {STATUS[r.status]}
+                        #{r.productId} · {r.stage ? STAGE[r.stage] : STATUS[r.status]}
                         {flag && <span className={`rounded-full px-2 ${flag.chip}`}>{flag.label}</span>}
                       </span>
-                      {r.error && <span className="block break-words font-body text-[11px] text-danger">{r.error}</span>}
+                      {r.error && <span className="block break-words font-body text-[11px] text-danger">{friendly(r.error)}</span>}
                     </span>
-                    <span className="text-muted">{open === r.productId ? '▲' : '▼'}</span>
+                    {view !== 'new' && <span className="text-muted">{open === r.productId ? '▲' : '▼'}</span>}
                   </button>
                 </div>
                 {open === r.productId && <Detail row={r} reload={reload} />}
