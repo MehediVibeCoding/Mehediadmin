@@ -43,7 +43,7 @@ export default function BkashCard() {
 
   return (
     <InsightCard
-      title="বিকাশ হিসাব"
+      title="পেমেন্ট হিসাব"
       subtitle="ফোনে আসা পেমেন্টের আজকের অবস্থা"
       tone="brand"
       href="/bkash-transactions"
@@ -57,7 +57,7 @@ export default function BkashCard() {
       }
     >
       {error && !snap ? (
-        <div className="flex flex-1 items-center justify-center py-6 text-center font-body text-[12.5px] font-bold text-muted">বিকাশের তথ্য আনা যায়নি</div>
+        <div className="flex flex-1 items-center justify-center py-6 text-center font-body text-[12.5px] font-bold text-muted">পেমেন্টের তথ্য আনা যায়নি</div>
       ) : !snap ? (
         <div className="space-y-3" aria-hidden="true">
           <div className="h-20 animate-pulse rounded-2xl bg-black/[.06]" />

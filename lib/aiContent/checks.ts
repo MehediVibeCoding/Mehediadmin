@@ -32,6 +32,34 @@ function cut(s: string, max: number): string {
   return (end > 60 ? part.slice(0, end + 1) : part.slice(0, part.lastIndexOf(' '))).trim();
 }
 
+export const BADGES = ['HOT', 'NEW', 'SALE', 'OFFER'];
+
+/** "Battery: 2200mAh battery" → "2200mAh" (Key-র শব্দ Value-র শেষে আবার এলে বাদ) */
+function shortValue(key: string, val: string): string {
+  const last = key.trim().split(/\s+/).pop() || '';
+  if (last.length < 3) return val;
+  const esc = last.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return val.replace(new RegExp(`([0-9][A-Za-z]*)\\s+${esc}$`, 'i'), '$1');
+}
+
+/**
+ * পুরনো (কাটা) দাম: ওয়েবে একই মডেলের বাজারদর পাওয়া গেলে সেটা, নইলে বিক্রির দামের ২৫ থেকে ৪৫% বেশি।
+ * একই প্রোডাক্টে প্রতিবার একই সংখ্যা আসে (id থেকে), অ্যাডমিন প্রকাশের আগে বদলাতে পারেন।
+ */
+export function oldPrice(price: number, market: number, seed: number): number {
+  if (!(price > 0)) return 0;
+  if (market >= price * 1.1 && market <= price * 2.5) return Math.round(market);
+  const extra = Math.min(900, Math.max(100, price * (0.25 + (seed % 5) * 0.05)));
+  return Math.ceil((price + extra) / 10) * 10;
+}
+
+/** মেটা টাইটেল শব্দের মাঝখানে না কেটে ছোট করা */
+function cutWords(s: string, max: number): string {
+  if (s.length <= max) return s;
+  const part = s.slice(0, max + 1);
+  return (part.lastIndexOf(' ') > 20 ? part.slice(0, part.lastIndexOf(' ')) : s.slice(0, max)).replace(/[\s,|:]+$/, '');
+}
+
 export function normalizeDraft(raw: Record<string, unknown>, warranty: string): ProductContent {
   const features = list(raw.features)
     .map((f) => {
@@ -46,7 +74,7 @@ export function normalizeDraft(raw: Record<string, unknown>, warranty: string): 
   const specs: Record<string, string> = {};
   for (const [k, v] of Object.entries((raw.specs || {}) as Record<string, unknown>)) {
     const key = clean(k);
-    const val = clean(v);
+    const val = shortValue(key, clean(v));
     if (key && val && !WARRANTY.test(key + val)) specs[key.slice(0, 40)] = val.slice(0, 160);
   }
   const w = warranty.trim();
@@ -69,9 +97,12 @@ export function normalizeDraft(raw: Record<string, unknown>, warranty: string): 
       .map((f) => ({ q: clean((f as { q?: string }).q), a: noWarranty(clean((f as { a?: string }).a)) }))
       .filter((f) => f.q && f.a && !WARRANTY.test(f.q))
       .slice(0, 4),
-    meta_title: title ? `${title.slice(0, 50).trim()} | Vangcur` : '',
+    meta_title: title ? `${cutWords(title, 50)} | Vangcur` : '',
     meta_description: cut(clean(raw.metaDescription), 155),
     og_description: cut(clean(raw.ogDescription), 200),
+    brand: clean(raw.brand).slice(0, 40),
+    badge: BADGES.includes(String(raw.badge || '').trim().toUpperCase()) ? String(raw.badge).trim().toUpperCase() : 'NEW',
+    old: 0,
   };
 }
 
@@ -101,14 +132,13 @@ export function checkDraft(d: ProductContent, sourceText: string): Note[] {
   if (/[\u0980-\u09FF]/.test(headings)) notes.push({ level: 'red', text: 'স্পেকের বাম পাশ, এক নজরে ও ফিচারের হেডিং ইংরেজিতে হতে হবে' });
 
   const hero = words(d.desc_text);
-  if (hero < 90 || hero > 135) notes.push({ level: 'yellow', text: `হিরো ${hero} শব্দ (চাই ১০০ থেকে ১২০)` });
+  if (hero < 80 || hero > 130) notes.push({ level: 'yellow', text: `হিরো ${hero} শব্দ (চাই ৯০ থেকে ১১৮)` });
   const off = d.features.filter((f) => {
     const n = words(f.split(' — ').slice(1).join(' '));
     return n < 11 || n > 18;
   }).length;
   if (off) notes.push({ level: 'yellow', text: `${off}টা ফিচার বেশি ছোট বা বড়` });
   if (d.features.length < 3) notes.push({ level: 'yellow', text: 'ফিচার ৩টার কম' });
-  if (d.faqs.length < 2) notes.push({ level: 'yellow', text: 'FAQ ২টার কম' });
   if (Object.keys(d.specs).filter((k) => k !== 'Warranty').length === 0) notes.push({ level: 'yellow', text: 'স্পেসিফিকেশন পাওয়া যায়নি' });
   if (!d.packaging_content) notes.push({ level: 'yellow', text: 'বক্সের তথ্য পাওয়া যায়নি' });
   return notes;

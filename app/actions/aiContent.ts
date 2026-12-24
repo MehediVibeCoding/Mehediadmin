@@ -8,9 +8,11 @@ import { fetchAllRows } from '@/lib/fetchAllRows';
 import { invalidateProductsData } from '@/lib/adminCache';
 import { revalidateVangcurCatalog } from '@/lib/revalidateVangcurCatalog';
 import { getUddoogSetting, setUddoogSetting } from '@/lib/uddoogSync';
+import { ensureProductImages } from '@/lib/uddoogImages';
+import { resolveUddoogAssetUrl } from '@/lib/uddoog';
 import { CONTENT_COLUMNS, JOBS, contentHash, getAiConfig, processNextStep } from '@/lib/aiContent/pipeline';
 import { cloudflareJson, listGeminiModels, pickModels, tavilySearch } from '@/lib/aiContent/providers';
-import type { AiConfig, Flag, Note, ProductContent, SearchHit, StepResult } from '@/lib/aiContent/types';
+import type { AiConfig, AiPause, Flag, Note, ProductContent, SearchHit, StepResult } from '@/lib/aiContent/types';
 
 type Result = { ok: boolean; message: string };
 const fail = (e: unknown): Result => ({ ok: false, message: e instanceof Error ? e.message : String(e) });
@@ -20,6 +22,8 @@ export interface AiRow {
   name: string;
   image: string | null;
   status: 'new' | 'queued' | 'written' | 'ready' | 'published' | 'failed';
+  hidden: boolean;
+  price: number;
   flag: Flag | null;
   error: string | null;
   stage: 'writing' | 'auditing' | 'waiting' | null;
@@ -37,12 +41,14 @@ export interface AiDetail {
 export async function getAiState(): Promise<{ config: AiConfig; rows: AiRow[] }> {
   await requireAdmin();
   const db = createServiceRoleClient();
-  const [config, links, products, jobs] = await Promise.all([
+  const [config, links, products, jobs, catalog] = await Promise.all([
     getAiConfig(),
-    fetchAllRows<{ local_product_id: number; origin: string }>(db, 'uddoog_product_links', 'local_product_id, origin', 'created_at', true),
-    fetchAllRows<{ id: number; name: string; imgs: string[] | null }>(db, 'custom_products', 'id, name, imgs', 'id', true),
+    fetchAllRows<{ local_product_id: number; origin: string; uddoog_product_id: string }>(db, 'uddoog_product_links', 'local_product_id, origin, uddoog_product_id', 'created_at', true),
+    fetchAllRows<{ id: number; name: string; imgs: string[] | null; is_hidden: boolean; price: number }>(db, 'custom_products', 'id, name, imgs, is_hidden, price', 'id', true),
     fetchAllRows<{ product_id: number; status: AiRow['status']; flag: Flag | null; error: string | null; locked_until: string | null }>(db, JOBS, 'product_id, status, flag, error, locked_until', 'product_id', true),
+    fetchAllRows<{ uddoog_product_id: string; thumbnail: string | null }>(db, 'uddoog_catalog', 'uddoog_product_id, thumbnail', 'uddoog_product_id', true),
   ]);
+  const thumbs = new Map(catalog.map((c) => [c.uddoog_product_id, resolveUddoogAssetUrl(c.thumbnail)]));
   const byId = new Map(products.map((p) => [Number(p.id), p]));
   const jobById = new Map(jobs.map((j) => [Number(j.product_id), j]));
   const rows = links
@@ -54,7 +60,7 @@ export async function getAiState(): Promise<{ config: AiConfig; rows: AiRow[] }>
       const img = p.imgs?.[0] || '';
       const busy = !!j?.locked_until && Date.parse(j.locked_until) > Date.now() && ['queued', 'written'].includes(j.status);
       const stage = !busy ? null : j.error ? 'waiting' : j.status === 'written' ? 'auditing' : 'writing';
-      return { productId: id, name: p.name, image: img.startsWith('http') ? img : null, status: j?.status ?? 'new', flag: j?.flag ?? null, error: j?.error ?? null, stage } as AiRow;
+      return { productId: id, name: p.name, image: img.startsWith('http') ? img : thumbs.get(l.uddoog_product_id) ?? null, hidden: p.is_hidden, price: Number(p.price) || 0, status: j?.status ?? 'new', flag: j?.flag ?? null, error: j?.error ?? null, stage } as AiRow;
     })
     .sort((a, b) => b.productId - a.productId);
   return { config, rows };
@@ -68,7 +74,6 @@ export async function saveAiConfig(patch: Partial<AiConfig>): Promise<Result> {
       auto: Boolean(patch.auto ?? cur.auto),
       search: Boolean(patch.search ?? cur.search),
       audit: Boolean(patch.audit ?? cur.audit),
-      autoEnqueue: Boolean(patch.autoEnqueue ?? cur.autoEnqueue),
       model1: String(patch.model1 ?? cur.model1).trim().slice(0, 80),
       model2: String(patch.model2 ?? cur.model2).trim().slice(0, 80),
       rules: String(patch.rules ?? cur.rules).slice(0, 6000),
@@ -80,7 +85,7 @@ export async function saveAiConfig(patch: Partial<AiConfig>): Promise<Result> {
   }
 }
 
-/** লাইনে যোগ বা আবার লেখানো। আগের ব্যাকআপ থেকে যায়। */
+/** আবার লেখানো। আগের ব্যাকআপ থেকে যায়। */
 export async function enqueueAi(ids: number[]): Promise<Result> {
   await requireAdmin();
   const list = ids.filter((n) => Number.isInteger(n) && n > 0).slice(0, 1000);
@@ -99,7 +104,20 @@ export async function enqueueAi(ids: number[]): Promise<Result> {
 export async function removeAiJob(id: number): Promise<Result> {
   await requireAdmin();
   const db = createServiceRoleClient();
-  const { data: job } = await db.from(JOBS).select('backup').eq('product_id', id).maybeSingle();
+  const [{ data: job }, { data: product }] = await Promise.all([
+    db.from(JOBS).select('backup').eq('product_id', id).maybeSingle(),
+    db.from('custom_products').select('is_hidden').eq('id', id).maybeSingle(),
+  ]);
+  // কখনো প্রকাশ না হওয়া (লুকানো) প্রোডাক্ট পুরোটাই মুছে যায়, আবার Uddoog তালিকায় ফিরে আসে
+  if (product?.is_hidden && !job?.backup) {
+    await db.from(JOBS).delete().eq('product_id', id);
+    await db.from('uddoog_product_links').delete().eq('local_product_id', id);
+    await db.from('product_costs').delete().eq('product_id', id);
+    const { error: delErr } = await db.from('custom_products').delete().eq('id', id).eq('is_hidden', true);
+    if (delErr) return { ok: false, message: delErr.message };
+    invalidateProductsData();
+    return { ok: true, message: 'লাইন থেকে সরানো হলো, Uddoog তালিকায় ফিরে গেছে' };
+  }
   // আগে প্রকাশ হয়ে থাকলে সারি মোছা যাবে না, নইলে আগের লেখার ব্যাকআপ হারায়
   const { error } = job?.backup
     ? await db.from(JOBS).update({ status: 'published', feedback: null, error: null, locked_until: null }).eq('product_id', id)
@@ -148,10 +166,10 @@ async function applyDraft(id: number, force: boolean): Promise<Result & { needsF
     const db = createServiceRoleClient();
     const [{ data: job }, { data: product }] = await Promise.all([
       db.from(JOBS).select('status, draft, base_hash').eq('product_id', id).maybeSingle(),
-      db.from('custom_products').select(CONTENT_COLUMNS).eq('id', id).maybeSingle(),
+      db.from('custom_products').select(`${CONTENT_COLUMNS}, price, is_hidden`).eq('id', id).maybeSingle(),
     ]);
     if (!job?.draft || job.status !== 'ready' || !product) return { ok: false, message: 'প্রকাশ করার মতো খসড়া নেই' };
-    const current = product as unknown as Record<string, unknown>;
+    const { price, is_hidden: hidden, ...current } = product as unknown as Record<string, unknown>;
     if (!force && job.base_hash && job.base_hash !== contentHash(current)) {
       return { ok: false, needsForce: true, message: 'খসড়া লেখার পর এই প্রোডাক্ট হাতে বদলানো হয়েছে' };
     }
@@ -160,7 +178,15 @@ async function applyDraft(id: number, force: boolean): Promise<Result & { needsF
       const empty = !v || (Array.isArray(v) && !v.length);
       // পাওয়ার কানেকশন ফাঁকা হলে পুরনো লেখাটাও মুছবে
       if ((empty && k !== 'power_info') || (k === 'name_bn' && current.name_bn)) continue;
+      // হাতে বসানো ব্যাজ, ব্র্যান্ড বা পুরনো দাম থাকলে সেটাই থাকবে
+      if ((k === 'badge' || k === 'brand') && current[k]) continue;
+      if (k === 'old' && Number(current.old) > Number(price)) continue;
       update[k] = v;
+    }
+    if (hidden) {
+      // ছবি ছাড়া কোনো প্রোডাক্ট সাইটে যাবে না
+      if (!(await ensureProductImages(id))) return { ok: false, message: 'ছবি আনা যায়নি, একটু পরে আবার চেষ্টা করুন' };
+      update.is_hidden = false;
     }
     const { error } = await db.from('custom_products').update({ ...update, updated_at: new Date().toISOString() }).eq('id', id);
     if (error) return { ok: false, message: error.message };
@@ -226,13 +252,14 @@ export async function testAiConnections(): Promise<{ name: string; ok: boolean; 
   ]);
 }
 
-export interface UddoogPulse { paused: boolean; auto: boolean; ready: number; waiting: number; failed: number }
+export interface UddoogPulse { pause: AiPause | null; paused: boolean; auto: boolean; ready: number; waiting: number; failed: number }
 
 /** পেজের ওপরের "এক নজরে" অংশের হালকা সারাংশ */
 export async function getUddoogPulse(): Promise<UddoogPulse> {
   await requireAdmin();
   const [config, { data }] = await Promise.all([getAiConfig(), createServiceRoleClient().from(JOBS).select('status')]);
-  const until = await getUddoogSetting<string | null>('ai_pause_until', null);
+  const [until, info] = await Promise.all([getUddoogSetting<string | null>('ai_pause_until', null), getUddoogSetting<AiPause | null>('ai_pause', null)]);
+  const paused = !!until && Date.parse(until) > Date.now();
   const n = (...s: string[]) => (data || []).filter((r) => s.includes(r.status)).length;
-  return { paused: !!until && Date.parse(until) > Date.now(), auto: config.auto, ready: n('ready'), waiting: n('queued', 'written'), failed: n('failed') };
+  return { pause: paused && until ? { until, kind: info?.kind === 'day' ? 'day' : 'minute' } : null, paused, auto: config.auto, ready: n('ready'), waiting: n('queued', 'written'), failed: n('failed') };
 }

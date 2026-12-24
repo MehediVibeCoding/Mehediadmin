@@ -2,7 +2,6 @@ export interface AiConfig {
   auto: boolean;
   search: boolean;
   audit: boolean;
-  autoEnqueue: boolean;
   model1: string;
   model2: string;
   rules: string;
@@ -21,10 +20,14 @@ export interface ProductContent {
   meta_title: string;
   meta_description: string;
   og_description: string;
+  brand: string;
+  badge: string;
+  old: number;
 }
 
 export interface SearchHit { title: string; url: string; content: string }
 export type Flag = 'green' | 'yellow' | 'red';
 export interface Note { level: 'red' | 'yellow'; text: string }
+export interface AiPause { until: string; kind: 'minute' | 'day' }
 export type StepState = 'worked' | 'idle' | 'paused' | 'error';
 export interface StepResult { state: StepState; message: string }

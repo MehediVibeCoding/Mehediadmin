@@ -2,17 +2,18 @@
 import { createHash } from 'crypto';
 import { createServiceRoleClient } from '@/lib/supabase/server';
 import { getUddoogSetting, setUddoogSetting } from '@/lib/uddoogSync';
-import { checkDraft, normalizeDraft } from './checks';
+import { ensureProductImages } from '@/lib/uddoogImages';
+import { checkDraft, normalizeDraft, oldPrice } from './checks';
 import {
   AUDITOR_MODEL, ProviderError, cloudflareJson, geminiJson, listGeminiModels, pickModels, tavilySearch,
 } from './providers';
 import { AUDITOR_SYSTEM, DEFAULT_RULES, WRITER_SYSTEM } from './rules';
-import type { AiConfig, Flag, Note, ProductContent, SearchHit, StepResult } from './types';
+import type { AiConfig, AiPause, Flag, Note, ProductContent, SearchHit, StepResult } from './types';
 
 export const JOBS = 'uddoog_ai_jobs';
-export const CONTENT_COLUMNS = 'name_bn, desc_text, features, specs, quick_specs_text, packaging_content, power_info, info_boxes, faqs, meta_title, meta_description, og_description';
+export const CONTENT_COLUMNS = 'name_bn, desc_text, features, specs, quick_specs_text, packaging_content, power_info, info_boxes, faqs, meta_title, meta_description, og_description, brand, badge, old';
 
-const DEFAULT_CONFIG: AiConfig = { auto: false, search: true, audit: true, autoEnqueue: false, model1: '', model2: '', rules: DEFAULT_RULES };
+const DEFAULT_CONFIG: AiConfig = { auto: false, search: true, audit: true, model1: '', model2: '', rules: DEFAULT_RULES };
 
 export async function getAiConfig(): Promise<AiConfig> {
   return { ...DEFAULT_CONFIG, ...(await getUddoogSetting<Partial<AiConfig>>('ai_config', {})) };
@@ -45,7 +46,7 @@ async function save(id: number, patch: Record<string, unknown>) {
 async function loadSource(productId: number) {
   const db = createServiceRoleClient();
   const [{ data: product }, { data: link }] = await Promise.all([
-    db.from('custom_products').select(`id, name, brand, cat, warranty, ${CONTENT_COLUMNS}`).eq('id', productId).maybeSingle(),
+    db.from('custom_products').select(`id, name, cat, warranty, price, ${CONTENT_COLUMNS}`).eq('id', productId).maybeSingle(),
     db.from('uddoog_product_links').select('uddoog_product_id').eq('local_product_id', productId).maybeSingle(),
   ]);
   if (!product || !link) throw new Error('প্রোডাক্ট বা Uddoog লিংক পাওয়া যায়নি');
@@ -63,7 +64,17 @@ async function loadSource(productId: number) {
 const sourceBlock = (supplier: string, hits: SearchHit[]) =>
   `<SUPPLIER>\n${supplier}\n</SUPPLIER>\n<WEB>\n${hits.map((h) => `[${h.url}] ${h.title}\n${h.content}`).join('\n\n') || 'নেই'}\n</WEB>`;
 
-const flagOf = (notes: Note[]): Flag => (notes.some((n) => n.level === 'red') ? 'red' : notes.some((n) => !/বক্সের তথ্য/.test(n.text)) ? 'yellow' : 'green');
+const flagOf = (notes: Note[]): Flag => (notes.some((n) => n.level === 'red') ? 'red' : notes.some((n) => !/বক্সের তথ্য|দুই রকম/.test(n.text)) ? 'yellow' : 'green');
+
+/** একটা প্রোডাক্টে সর্বোচ্চ কতবার চেষ্টা; এরপর থামিয়ে পরেরটায় যাওয়া হয় */
+const MAX_ATTEMPTS = 3;
+
+/** Google-এর দিনের সীমা রিসেট হয় প্যাসিফিক সময় মাঝরাতে (বাংলাদেশে দুপুর ১টা বা ২টা) */
+function msToPacificMidnight(): number {
+  const [h, m] = new Intl.DateTimeFormat('en-GB', { timeZone: 'America/Los_Angeles', hour: '2-digit', minute: '2-digit', hour12: false })
+    .format(new Date()).split(':').map(Number);
+  return (24 * 60 - ((h % 24) * 60 + m)) * 60_000;
+}
 
 /** সমস্যা থাকলে লেখককে একবার শুধরানোর সুযোগ, তারপর অনুমোদনের তালিকায় */
 async function finish(job: Job, notes: Note[], extra: Record<string, unknown> = {}) {
@@ -75,13 +86,14 @@ async function finish(job: Job, notes: Note[], extra: Record<string, unknown> = 
     });
     return;
   }
-  await save(job.product_id, { status: 'ready', flag: flagOf(notes), notes, feedback: null, error: null, ...extra });
+  await save(job.product_id, { status: 'ready', flag: flagOf(notes), notes, feedback: null, error: null, ...extra, attempts: 0 });
 }
 
 const NO_POWER = /power\s*bank|পাওয়ার ব্যাংক/i;
 const RAW_KEYS: Record<string, keyof ProductContent> = {
   nameBn: 'name_bn', hero: 'desc_text', features: 'features', specs: 'specs', quickSpecs: 'quick_specs_text', packaging: 'packaging_content',
   powerInfo: 'power_info', infoBoxes: 'info_boxes', faqs: 'faqs', metaTitle: 'meta_title', metaDescription: 'meta_description', ogDescription: 'og_description',
+  brand: 'brand', badge: 'badge',
 };
 const opening = (s: string) => s.trim().split(/\s+/).slice(0, 4).join(' ');
 
@@ -98,12 +110,14 @@ async function otherOpenings(productId: number, cat: string): Promise<string[]> 
 
 async function writeStep(job: Job, cfg: AiConfig, deadline: number): Promise<StepResult> {
   const { product, supplier } = await loadSource(job.product_id);
+  // বাছাইয়ের সময় ছবি আনা হয় না; লেখার আগে এখানে আসে (না পারলে প্রকাশের সময় আবার চেষ্টা হয়)
+  await ensureProductImages(job.product_id).catch(() => false);
   let hits = job.research;
   if (!hits) {
     hits = [];
     if (cfg.search) {
       try {
-        hits = await tavilySearch(`${product.name} specifications`);
+        hits = await tavilySearch(`${product.name} specifications price in Bangladesh`);
       } catch {
         hits = []; // সার্চ না হলেও সাপ্লায়ারের তথ্য দিয়ে লেখা চলবে
       }
@@ -123,7 +137,7 @@ async function writeStep(job: Job, cfg: AiConfig, deadline: number): Promise<Ste
 
   let raw: Record<string, unknown> | null = null;
   let used = '';
-  let limited = 0;
+  const limits: ProviderError[] = [];
   let lastError = '';
   for (const model of models) {
     const left = deadline - Date.now();
@@ -136,25 +150,35 @@ async function writeStep(job: Job, cfg: AiConfig, deadline: number): Promise<Ste
       break;
     } catch (e) {
       lastError = e instanceof Error ? e.message : String(e);
-      if (e instanceof ProviderError && e.status === 429) limited++;
+      if (e instanceof ProviderError && e.status === 429) limits.push(e);
     }
   }
   if (!raw) {
-    if (limited === models.length) {
-      await setUddoogSetting('ai_pause_until', new Date(Date.now() + 60 * 60 * 1000).toISOString());
-      await save(job.product_id, {});
-      return { state: 'paused', message: 'দুই মডেলেরই সীমা শেষ। ১ ঘণ্টা পর আবার চেষ্টা হবে।' };
+    if (limits.length === models.length) {
+      // সব মডেলের দিনের সীমা শেষ হলেই লম্বা বিরতি; নইলে Google যতক্ষণ বলেছে ততক্ষণ (সাধারণত ১ থেকে ২ মিনিট)
+      const daily = limits.every((l) => l.daily);
+      const waits = limits.filter((l) => !l.daily).map((l) => l.retryMs || 90_000);
+      const wait = daily ? msToPacificMidnight() : Math.min(Math.max(30_000, Math.min(...waits)), 10 * 60_000);
+      const pause: AiPause = { until: new Date(Date.now() + wait).toISOString(), kind: daily ? 'day' : 'minute' };
+      await setUddoogSetting('ai_pause_until', pause.until);
+      await setUddoogSetting('ai_pause', pause);
+      // সীমার কারণে থামা ব্যর্থতা হিসেবে গোনা হয় না
+      await save(job.product_id, { attempts: job.attempts });
+      return { state: 'paused', message: daily ? 'আজকের AI সীমা শেষ।' : 'AI-এর মিনিটের সীমা শেষ, একটু পরেই আবার চলবে।' };
     }
     throw new Error(lastError || 'লেখা শেষ হয়নি');
   }
 
   const draft = normalizeDraft(raw, String(product.warranty || ''));
-  // শুধরানোর সময় মডেল যে অংশ দেয়নি, সেটা আগের খসড়া থেকেই থাকে
+  // শুধরানোর সময় কেবল যে অংশে ভুল ধরা হয়েছে সেটাই বদলায়, বাকিটা আগের খসড়া থেকেই থাকে
   if (job.feedback && job.draft) {
+    const flagged = new Set(Array.from(job.feedback.matchAll(/^\[([a-z_]+)\]/gim), (m) => m[1]));
     for (const [rawKey, key] of Object.entries(RAW_KEYS)) {
-      if (!(rawKey in raw)) Object.assign(draft, { [key]: job.draft[key] });
+      if (!(rawKey in raw) || (flagged.size && !flagged.has(key) && !flagged.has(rawKey))) Object.assign(draft, { [key]: job.draft[key] });
     }
   }
+  const market = Number(raw.marketPrice) || job.draft?.old || 0;
+  draft.old = oldPrice(Number(product.price) || 0, market, job.product_id);
   if (NO_POWER.test(String(product.name))) draft.power_info = '';
   if (!draft.desc_text) throw new Error('মডেল বিবরণ দেয়নি');
   const patch = { draft, research: hits, writer_model: used, attempts: 0, error: null, base_hash: contentHash(product) };
@@ -178,9 +202,15 @@ async function auditStep(job: Job, deadline: number): Promise<StepResult> {
   let auditor: string | null = AUDITOR_MODEL;
   try {
     const r = await cloudflareJson(AUDITOR_SYSTEM, `${sourceBlock(supplier, hits)}\n<DRAFT>${JSON.stringify({ ...draft, specs: Object.fromEntries(Object.entries(draft.specs).filter(([k]) => k !== 'Warranty')) })}</DRAFT>`, deadline - Date.now());
-    const items = (v: unknown) => (Array.isArray(v) ? v.map((x) => String(x).slice(0, 240)).filter(Boolean).slice(0, 5) : []);
-    items(r.contradictions).forEach((t) => notes.push({ level: 'red', text: `উল্টো তথ্য: ${t}` }));
-    items(r.unsupported).forEach((t) => notes.push({ level: 'red', text: `সোর্সে নেই: ${t}` }));
+    const items = (v: unknown) => (Array.isArray(v) ? v.map((x) => {
+      if (!x || typeof x !== 'object') return String(x ?? '').slice(0, 240);
+      const o = x as { field?: string; issue?: string };
+      return o.issue ? `${o.field ? `[${o.field}] ` : ''}${o.issue}`.slice(0, 240) : '';
+    }).filter(Boolean).slice(0, 5) : []);
+    items(r.contradictions).forEach((t) => notes.push({ level: 'red', text: `${t} (সাপ্লায়ারের সাথে অমিল)` }));
+    items(r.unsupported).forEach((t) => notes.push({ level: 'red', text: `${t} (সোর্সে নেই)` }));
+    // ওয়েব আর সাপ্লায়ারের অমিল শুধু আপনাকে জানানো হয়; লেখায় সাপ্লায়ারেরটাই থাকে, নতুন করে লেখা হয় না
+    items(r.conflicts).forEach((t) => notes.push({ level: 'yellow', text: `দুই রকম তথ্য: ${t}` }));
     items(r.language).forEach((t) => notes.push({ level: 'yellow', text: t }));
   } catch (e) {
     if (job.attempts < 1) throw e;
@@ -189,6 +219,12 @@ async function auditStep(job: Job, deadline: number): Promise<StepResult> {
   }
   await finish(job, notes, { auditor_model: auditor, attempts: 0 });
   return { state: 'worked', message: `অডিট হয়েছে: ${product.name}` };
+}
+
+function giveUpPatch(job: Job, reason: string): Record<string, unknown> {
+  return job.draft
+    ? { status: 'ready', flag: 'red', feedback: null, error: reason, notes: [...(job.notes || []), { level: 'red', text: `শুধরানো শেষ হয়নি, আগের খসড়াটা দেখে নিন। ${job.feedback || ''}` }] }
+    : { status: 'failed', error: reason };
 }
 
 export async function processNextStep(): Promise<StepResult> {
@@ -209,21 +245,23 @@ export async function processNextStep(): Promise<StepResult> {
     const { count } = await db.from(JOBS).select('product_id', { count: 'exact', head: true }).in('status', ['queued', 'written']);
     return { state: 'idle', message: count ? 'বাকিগুলো একটু পরে আবার চেষ্টা হবে।' : 'লাইনে আর কিছু নেই।' };
   }
-  await db.from(JOBS).update({ error: null }).eq('product_id', job.product_id);
+  // কাজ শুরুর আগেই চেষ্টা গোনা হয়: সার্ভারের সময় শেষ হয়ে মাঝপথে কেটে গেলেও অনন্তবার চলবে না
+  if (job.attempts >= MAX_ATTEMPTS) {
+    await save(job.product_id, giveUpPatch(job, 'বারবার সময় শেষ হয়ে কাজ কেটে গেছে'));
+    return { state: 'error', message: `${MAX_ATTEMPTS} বার চেষ্টা করেও হয়নি, পরেরটায় যাচ্ছে।` };
+  }
+  await db.from(JOBS).update({ error: null, attempts: job.attempts + 1 }).eq('product_id', job.product_id);
 
   try {
     return job.status === 'written' ? await auditStep(job, deadline) : await writeStep(job, await getAiConfig(), deadline);
   } catch (e) {
     const message = (e instanceof Error ? e.message : String(e)).slice(0, 300);
     const attempts = job.attempts + 1;
-    // Google ব্যস্ত বা সময় শেষ হলে ৫ মিনিট পরে আবার, বেশি সুযোগসহ
+    // Google ব্যস্ত বা সময় শেষ হলে ৫ মিনিট পরে আবার; সব মিলিয়ে সর্বোচ্চ ৩ বার
     const busy = /HTTP (429|500|502|503|504)|সময় শেষ|সংযোগ ব্যর্থ/.test(message);
-    const giveUp = attempts >= (busy ? 12 : 3);
-    const keep: Record<string, unknown> = !giveUp
+    const keep: Record<string, unknown> = attempts < MAX_ATTEMPTS
       ? { locked_until: busy ? new Date(Date.now() + 5 * 60_000).toISOString() : null }
-      : job.draft
-        ? { status: 'ready', flag: 'red', feedback: null, notes: [...(job.notes || []), { level: 'red', text: `শুধরানো শেষ হয়নি, আগের খসড়াটা দেখে নিন। ${job.feedback || ''}` }] }
-        : { status: 'failed' };
+      : giveUpPatch(job, message);
     await save(job.product_id, { attempts, error: message, ...keep });
     return { state: 'error', message };
   }

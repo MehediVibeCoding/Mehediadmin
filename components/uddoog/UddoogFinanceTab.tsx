@@ -1,145 +1,165 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import DateRangePicker, { type DateRange } from '@/components/common/DateRangePicker';
+import SectionHeading from '@/components/common/SectionHeading';
 import { getUddoogFinance, type FinanceView } from '@/app/actions/uddoogOrders';
-import { PAD as CARD, BTN } from './ui';
+import { formatDateBn } from '@/lib/dateFormat';
+import { CARD, Chips, ErrorNote, Loading, MICRO, PANEL, Pill, taka } from './ui';
 
+type View = 'overview' | 'orders' | 'payouts';
 
-const SUMMARY_LABELS: { key: string; label: string; tone: string }[] = [
-  { key: 'balance', label: 'ওয়ালেট ব্যালেন্স', tone: 'from-emerald-500 to-emerald-600' },
-  { key: 'pending_payout', label: 'পেন্ডিং পেআউট', tone: 'from-amber-500 to-orange-500' },
-  { key: 'upcoming_earnings', label: 'আসছে (চলমান অর্ডার)', tone: 'from-sky-500 to-blue-600' },
-  { key: 'delivered_earning', label: 'ডেলিভার্ড অর্ডারের আয়', tone: 'from-violet-500 to-purple-600' },
-  { key: 'payout_received', label: 'পেআউট পেয়েছেন', tone: 'from-teal-500 to-cyan-600' },
-  { key: 'payout_processing', label: 'প্রসেসিং-এ', tone: 'from-rose-500 to-pink-600' },
-];
+const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const text = (r: Record<string, unknown>, k: string) => (r[k] === null || r[k] === undefined || r[k] === '' ? '—' : String(r[k]));
+const num = (v: unknown) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
 
-function money(n: unknown): string {
-  const v = typeof n === 'number' ? n : Number(n);
-  return Number.isFinite(v) ? `৳${v.toLocaleString('en-US')}` : '—';
-}
-function text(r: Record<string, unknown>, k: string): string {
-  const v = r[k];
-  return v === null || v === undefined || v === '' ? '—' : String(v);
-}
-function dateText(v: unknown): string {
-  if (!v) return '—';
-  const d = new Date(String(v));
-  return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleDateString('bn-BD', { dateStyle: 'medium' });
-}
-
-function Pill({ label, value }: { label: string; value: string }) {
+function Tile({ label, value, money = true }: { label: string; value: number | null | undefined; money?: boolean }) {
   return (
-    <span className="rounded-full bg-surface-muted px-2.5 py-1 font-body text-[11px] font-bold text-muted">
-      {label}: <span className="text-ink">{value}</span>
-    </span>
+    <div className={`${CARD} min-w-0 p-3`}>
+      <div className={MICRO}>{label}</div>
+      <div className="mt-0.5 truncate font-body text-[18px] font-black text-ink">{money ? taka(value) : typeof value === 'number' ? value.toLocaleString('en-US') : '—'}</div>
+    </div>
+  );
+}
+
+function Breakdown({ title, rows }: { title: string; rows: { label: string; count: number }[] }) {
+  const max = Math.max(1, ...rows.map((r) => r.count));
+  if (!rows.length) return null;
+  return (
+    <section className={PANEL}>
+      <SectionHeading>{title}</SectionHeading>
+      <div className="mt-2 space-y-2">
+        {rows.map((r) => (
+          <div key={r.label}>
+            <div className="flex justify-between font-body text-[12px] font-bold text-ink"><span>{r.label}</span><span>{r.count}</span></div>
+            <div className="mt-1 h-1.5 rounded-full bg-surface-muted"><div className="h-1.5 rounded-full bg-brand-light" style={{ width: `${(r.count / max) * 100}%` }} /></div>
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }
 
 export default function UddoogFinanceTab() {
-  const [from, setFrom] = useState('');
-  const [to, setTo] = useState('');
+  const [range, setRange] = useState<DateRange | null>(null);
   const [data, setData] = useState<FinanceView | null>(null);
-  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [view, setView] = useState<View>('overview');
 
-  const load = useCallback(async (f: string, t: string) => {
+  const load = useCallback(async (r: DateRange | null) => {
     setLoading(true);
     setError(null);
-    const r = await getUddoogFinance({ from: f || undefined, to: t || undefined });
-    if (r.ok && r.data) setData(r.data);
-    else setError(r.message || 'লোড ব্যর্থ');
+    const res = await getUddoogFinance(r ? { from: ymd(r.start), to: ymd(r.end) } : {});
+    if (res.ok && res.data) setData(res.data);
+    else setError(res.message || 'লোড ব্যর্থ');
     setLoading(false);
   }, []);
+  useEffect(() => { void load(null); }, [load]);
 
-  useEffect(() => {
-    void load('', '');
-  }, [load]);
-
-  const extraKeys = data ? Object.keys(data.summary).filter((k) => !SUMMARY_LABELS.some((s) => s.key === k)) : [];
+  const sum = data?.summary ?? {};
+  const totals = data?.sales?.totals ?? {};
 
   return (
     <div className="space-y-3">
-      <div className={`${CARD} flex flex-wrap items-end gap-2`}>
-        <label className="font-body text-[12px] font-bold text-ink">
-          থেকে
-          <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="mt-1 block rounded-full border border-border-base/80 px-4 py-2 text-[13px]" />
-        </label>
-        <label className="font-body text-[12px] font-bold text-ink">
-          পর্যন্ত
-          <input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="mt-1 block rounded-full border border-border-base/80 px-4 py-2 text-[13px]" />
-        </label>
-        <button type="button" className={BTN} disabled={loading} onClick={() => void load(from, to)}>
-          {loading ? 'আনছে…' : 'দেখুন'}
-        </button>
-        <p className="w-full font-body text-[11.5px] text-muted">শুধু দেখার জন্য, আপনার লাভের হিসাবে মেশে না।</p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <DateRangePicker active={!!range} range={range} allowClear inactiveLabel="সব সময়" minDaysBack={730} onApply={(r) => { setRange(r); void load(r); }} />
+        <span className="font-body text-[11.5px] font-semibold text-muted">আপনার মূল লাভের হিসাবে মেশে না</span>
       </div>
 
-      {error && <p className="rounded-xl bg-red-50 p-3 font-body text-[12.5px] font-semibold text-danger">{error}</p>}
+      {error && <ErrorNote>{error}</ErrorNote>}
+      {loading && <Loading />}
 
-      {data && (
+      {data && !loading && (
         <>
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-            {SUMMARY_LABELS.filter((s) => data.summary[s.key] !== undefined).map((s, i) => (
-              <div key={s.key} className={i === 0 ? 'col-span-2 rounded-[24px] bg-brand-grad p-5 text-center text-white shadow-sh2 sm:col-span-3' : `${CARD} !p-3.5`}>
-                {i > 0 && <span className={`mb-2 block h-1.5 w-8 rounded-full bg-gradient-to-r ${s.tone}`} />}
-                <div className="font-body text-[11.5px] font-bold opacity-75">{s.label}</div>
-                <div className={`mt-0.5 font-body font-black ${i === 0 ? 'text-[32px]' : 'text-[20px]'}`}>{money(data.summary[s.key])}</div>
-              </div>
-            ))}
-          </div>
-          {extraKeys.length > 0 && (
-            <div className={`${CARD} flex flex-wrap gap-1.5`}>
-              {extraKeys.map((k) => <Pill key={k} label={k} value={money(data.summary[k])} />)}
+          <section className="rounded-[24px] bg-ink p-5 text-white shadow-sh2">
+            <div className="font-body text-[11px] font-extrabold uppercase tracking-[0.14em] text-brand-light">ওয়ালেট ব্যালেন্স</div>
+            <div className="mt-1 font-body text-[34px] font-black leading-tight">{taka(sum.balance)}</div>
+            <div className="mt-4 grid grid-cols-2 gap-3 border-t border-white/15 pt-3">
+              <div><div className="font-body text-[11px] font-bold text-white/60">পেন্ডিং পেআউট</div><div className="font-body text-[18px] font-black">{taka(sum.pending_payout)}</div></div>
+              <div><div className="font-body text-[11px] font-bold text-white/60">আসছে (চলমান অর্ডার)</div><div className="font-body text-[18px] font-black">{taka(sum.upcoming_earnings)}</div></div>
             </div>
+          </section>
+
+          <Chips<View> value={view} onChange={setView} items={[{ id: 'overview', label: 'সারাংশ' }, { id: 'orders', label: 'অর্ডার ধরে', count: data.earnings.length }, { id: 'payouts', label: 'পেআউট', count: data.payouts.length }]} />
+
+          {view === 'overview' && (
+            <>
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                <Tile label="ডেলিভার্ড আয়" value={sum.delivered_earning} />
+                <Tile label="পেআউট পেয়েছেন" value={sum.payout_received} />
+                <Tile label="প্রসেসিং-এ" value={sum.payout_processing} />
+              </div>
+              {data.sales ? (
+                <>
+                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                    <Tile label="মোট বিক্রি" value={totals.revenue} />
+                    <Tile label="মোট লাভ" value={totals.earning} />
+                    <Tile label="অর্ডার" value={totals.orders_count} money={false} />
+                    <Tile label="পিস বিক্রি" value={totals.units_sold} money={false} />
+                    <Tile label="গড় অর্ডার" value={typeof totals.average_order_value === 'number' ? Math.round(totals.average_order_value) : null} />
+                    <Tile label="পরিশোধিত" value={totals.paid} />
+                    <Tile label="বাকি" value={totals.due} />
+                  </div>
+                  <Breakdown title="অর্ডারের অবস্থা" rows={data.sales.byStatus} />
+                  <Breakdown title="পেমেন্টের অবস্থা" rows={data.sales.byPayment} />
+                  {data.sales.topProducts.length > 0 && (
+                    <section className={PANEL}>
+                      <SectionHeading>সেরা প্রোডাক্ট</SectionHeading>
+                      <div className="mt-1 divide-y divide-border-base/60">
+                        {data.sales.topProducts.slice(0, 10).map((p, i) => (
+                          <div key={i} className="flex items-center gap-3 py-2.5">
+                            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-brand-light/10 font-body text-[12px] font-black text-ink">{i + 1}</span>
+                            <span className="line-clamp-2 min-w-0 flex-1 font-body text-[12.5px] font-bold text-ink">{p.name}</span>
+                            <span className="shrink-0 text-right"><span className="block font-body text-[13px] font-black text-ink">{taka(p.revenue)}</span><span className="font-body text-[11px] font-semibold text-muted">{p.quantity} পিস</span></span>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+                </>
+              ) : <ErrorNote>বিক্রির সারাংশ এখন আনা যায়নি।</ErrorNote>}
+            </>
           )}
 
-          <div className={CARD}>
-            <h3 className="font-body text-[14px] font-black text-ink">পেআউট ইতিহাস</h3>
-            {data.payouts.length === 0 && <p className="mt-2 font-body text-[12.5px] text-muted">কোনো পেআউট নেই।</p>}
-            <div className="mt-2 divide-y divide-border-base">
-              {data.payouts.map((p, i) => (
-                <div key={i} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
-                  <div className="min-w-0">
-                    <div className="truncate font-body text-[13px] font-bold text-ink">{text(p, 'sheet_title')}</div>
-                    <div className="font-body text-[11.5px] text-muted">
-                      {dateText(p.paid_at)} · {text(p, 'payout_method')} {p.account_number ? `· ${String(p.account_number)}` : ''}
-                    </div>
-                  </div>
-                  <div className="text-right">
-                    <div className="font-body text-[14px] font-black text-ink">{money(p.amount)}</div>
-                    <span className={`font-body text-[11px] font-extrabold ${String(p.status) === 'paid' ? 'text-emerald-600' : 'text-amber-600'}`}>{text(p, 'status')}</span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className={CARD}>
-            <h3 className="font-body text-[14px] font-black text-ink">অর্ডার ধরে আয়</h3>
-            {data.earnings.length === 0 && <p className="mt-2 font-body text-[12.5px] text-muted">কোনো অর্ডার নেই।</p>}
-            <div className="mt-2 divide-y divide-border-base">
+          {view === 'orders' && (
+            <section className={`${PANEL} divide-y divide-border-base/60`}>
+              {!data.earnings.length && <p className="py-4 text-center font-body text-[12.5px] text-muted">কোনো অর্ডার নেই</p>}
               {data.earnings.map((e, i) => {
                 const no = text(e, 'order_no') !== '—' ? text(e, 'order_no') : text(e, 'id');
-                const vc = data.vcByOrderNo[no];
                 return (
                   <div key={i} className="space-y-1.5 py-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="truncate font-mono text-[12px] font-bold text-ink">{no}{vc ? <span className="ml-2 font-body text-brand-light">{vc}</span> : null}</div>
-                        <div className="truncate font-body text-[11.5px] text-muted">{text(e, 'customer_name')} · মোট {money(e.total)}</div>
+                        <div className="truncate font-mono text-[12px] font-bold text-ink">{no}</div>
+                        <div className="truncate font-body text-[11.5px] font-semibold text-muted">{data.vcByOrderNo[no] ? `${data.vcByOrderNo[no]} · ` : ''}{text(e, 'customer_name')} · মোট {taka(num(e.total))}</div>
                       </div>
-                      <div className="font-body text-[14px] font-black text-emerald-600">{money(e.earning)}</div>
+                      <div className="shrink-0 font-body text-[15px] font-black text-success">{taka(num(e.earning))}</div>
                     </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      <Pill label="অর্ডার" value={text(e, 'status')} />
-                      <Pill label="পেআউট" value={text(e, 'payout_status')} />
-                    </div>
+                    <div className="flex flex-wrap gap-1.5"><Pill>{text(e, 'status')}</Pill><Pill tone="sky">পেআউট: {text(e, 'payout_status')}</Pill></div>
                   </div>
                 );
               })}
-            </div>
-          </div>
+            </section>
+          )}
+
+          {view === 'payouts' && (
+            <section className={`${PANEL} divide-y divide-border-base/60`}>
+              {!data.payouts.length && <p className="py-4 text-center font-body text-[12.5px] text-muted">কোনো পেআউট নেই</p>}
+              {data.payouts.map((p, i) => (
+                <div key={i} className="flex items-center justify-between gap-2 py-2.5">
+                  <div className="min-w-0">
+                    <div className="truncate font-body text-[13px] font-extrabold text-ink">{text(p, 'sheet_title')}</div>
+                    <div className="truncate font-body text-[11.5px] font-semibold text-muted">{formatDateBn(String(p.paid_at ?? ''))} · {text(p, 'payout_method')}{p.bank_name ? ` · ${String(p.bank_name)}` : ''}{p.account_number ? ` · শেষে ${String(p.account_number).slice(-4)}` : ''}</div>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <div className="font-body text-[15px] font-black text-ink">{taka(num(p.amount))}</div>
+                    <Pill tone={String(p.status) === 'paid' ? 'green' : 'amber'}>{text(p, 'status')}</Pill>
+                  </div>
+                </div>
+              ))}
+            </section>
+          )}
         </>
       )}
     </div>

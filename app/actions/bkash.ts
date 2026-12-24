@@ -140,7 +140,7 @@ export async function listBkashPage(params: BkashPageParams): Promise<BkashPageR
     supabase.from('bkash_inbox').select('amount, is_used').gte('created_at', todayStart),
   ]);
 
-  if (pageRes.error) throw new Error('বিকাশ লেনদেন লোড ব্যর্থ: ' + pageRes.error.message);
+  if (pageRes.error) throw new Error('লেনদেন লোড ব্যর্থ: ' + pageRes.error.message);
 
   const todayRows = (todayRes.data || []) as { amount: number | string | null; is_used: boolean | null }[];
   const today = {

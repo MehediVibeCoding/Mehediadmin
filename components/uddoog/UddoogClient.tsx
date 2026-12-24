@@ -2,19 +2,22 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useToast } from '@/components/admin/Toast';
+import Checkbox from '@/components/common/Checkbox';
+import ConfirmDialog from '@/components/common/ConfirmDialog';
+import { SelectBox } from '@/components/common/FormField';
 import {
-  finishUddoogImport,
   getUddoogCategoryOptions,
   getUddoogMatchSuggestions,
   getUddoogOverview,
-  importUddoogProduct,
   linkLocalToUddoog,
   listUddoogImportable,
   listUddoogLinked,
+  queueUddoogProducts,
   refreshUddoogCatalog,
   runUddoogStockSync,
   saveUddoogStockBuffer,
   searchUddoogCatalog,
+  setUddoogMatchDismissed,
   setUddoogStockSync,
   unlinkLocalFromUddoog,
   uddoogTestConnection,
@@ -25,10 +28,10 @@ import {
   type UddoogOverview,
 } from '@/app/actions/uddoog';
 import type { MatchSuggestion } from '@/lib/uddoogSync';
-import { PAD as CARD, BTN, BTN_LIGHT, SEG, segItem } from './ui';
+import { BTN, BTN_DANGER, BTN_LIGHT, BTN_SKY, CARD, Chips, Empty, ErrorNote, Icon, INPUT, Loading, PANEL, Pill, SearchBox, Thumb, taka } from './ui';
 
-type Tab = 'conn' | 'match' | 'import' | 'linked';
-
+type Tab = 'pick' | 'match' | 'linked' | 'stock';
+type Match = MatchSuggestion & { dismissed: boolean };
 
 function fmtTime(iso: string): string {
   try {
@@ -38,15 +41,9 @@ function fmtTime(iso: string): string {
   }
 }
 
-function Thumb({ src }: { src: string | null }) {
-  if (!src) return <div className="h-12 w-12 shrink-0 rounded-xl bg-surface-muted" />;
-  // eslint-disable-next-line @next/next/no-img-element
-  return <img src={src} alt="" loading="lazy" className="h-12 w-12 shrink-0 rounded-xl border border-border-base object-cover" />;
-}
-
 export default function UddoogClient({ initial }: { initial: UddoogOverview }) {
   const { showToast } = useToast();
-  const [tab, setTab] = useState<Tab>('conn');
+  const [tab, setTab] = useState<Tab>('pick');
   const [ov, setOv] = useState<UddoogOverview>(initial);
 
   const reloadOverview = useCallback(async () => {
@@ -57,38 +54,275 @@ export default function UddoogClient({ initial }: { initial: UddoogOverview }) {
     }
   }, []);
 
-  const tabs: { id: Tab; label: string; badge?: number }[] = [
-    { id: 'conn', label: 'স্টক' },
-    { id: 'import', label: 'নতুন আনুন', badge: ov.importable },
-    { id: 'match', label: 'মেলান', badge: ov.localUnlinked },
-    { id: 'linked', label: 'জোড়া', badge: ov.linked },
-  ];
-
   return (
-    <div className="space-y-4">
-      <div className={SEG}>
-        {tabs.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            onClick={() => setTab(t.id)}
-            className={segItem(tab === t.id)}
-          >
-            {t.label}
-            {typeof t.badge === 'number' && t.badge > 0 && <span className="ml-1 text-[10px] opacity-70">{t.badge}</span>}
-          </button>
-        ))}
-      </div>
-
-      {tab === 'conn' && <ConnTab ov={ov} reload={reloadOverview} toast={showToast} />}
+    <div className="space-y-3">
+      <Chips<Tab>
+        value={tab}
+        onChange={setTab}
+        items={[
+          { id: 'pick', label: 'নতুন নিন', count: ov.importable },
+          { id: 'match', label: 'জোড়া বাকি' },
+          { id: 'linked', label: 'জোড়া আছে', count: ov.linked },
+          { id: 'stock', label: 'স্টক সিঙ্ক' },
+        ]}
+      />
+      {tab === 'pick' && <PickTab toast={showToast} reload={reloadOverview} />}
       {tab === 'match' && <MatchTab toast={showToast} reload={reloadOverview} />}
-      {tab === 'import' && <ImportTab toast={showToast} reload={reloadOverview} />}
       {tab === 'linked' && <LinkedTab toast={showToast} reload={reloadOverview} />}
+      {tab === 'stock' && <ConnTab ov={ov} reload={reloadOverview} toast={showToast} />}
     </div>
   );
 }
 
-// ─────────────────────── সংযোগ ───────────────────────
+// ─────────────────────── বাছাই → AI লাইন ───────────────────────
+function PickTab({ toast, reload }: { toast: (m: string) => void; reload: () => Promise<void> }) {
+  const [rows, setRows] = useState<ImportableRow[] | null>(null);
+  const [allIds, setAllIds] = useState<string[]>([]);
+  const [total, setTotal] = useState(0);
+  const [profit, setProfit] = useState(200);
+  const [page, setPage] = useState(1);
+  const [search, setSearch] = useState('');
+  const [cats, setCats] = useState<{ id: string; name: string }[]>([]);
+  const [cat, setCat] = useState('auto');
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [progress, setProgress] = useState<{ done: number; of: number } | null>(null);
+  const [issues, setIssues] = useState<string[]>([]);
+  const stopRef = useRef(false);
+  const PAGE = 30;
+  const running = progress !== null;
+
+  const load = useCallback(async (p: number, q: string) => {
+    const r = await listUddoogImportable({ page: p, pageSize: PAGE, search: q });
+    if (r.ok && r.data) {
+      setRows(r.data.rows);
+      setTotal(r.data.total);
+      setAllIds(r.data.allIds);
+      setProfit(r.data.profit);
+    } else setRows([]);
+  }, []);
+
+  useEffect(() => { void load(page, search); }, [load, page, search]);
+  useEffect(() => { void getUddoogCategoryOptions().then(setCats); }, []);
+
+  const toggle = (id: string) => setSelected((prev) => {
+    const n = new Set(prev);
+    if (n.has(id)) n.delete(id);
+    else n.add(id);
+    return n;
+  });
+
+  async function queue() {
+    const ids = Array.from(selected);
+    stopRef.current = false;
+    setIssues([]);
+    let queued = 0;
+    const problems: string[] = [];
+    for (let i = 0; i < ids.length && !stopRef.current; i += 10) {
+      setProgress({ done: i, of: ids.length });
+      try {
+        const r = await queueUddoogProducts(ids.slice(i, i + 10), cat);
+        if (r.ok && r.data) {
+          queued += r.data.queued;
+          problems.push(...r.data.skipped.map((s) => `${s.name}: ${s.reason}`));
+        } else problems.push(r.message || 'ব্যর্থ');
+      } catch {
+        problems.push('সংযোগ কেটে গেছে, বাকিগুলো আবার বাছাই করুন');
+        break;
+      }
+    }
+    setProgress(null);
+    setIssues(problems);
+    setSelected(new Set());
+    toast(`${queued}টা AI লাইনে গেছে${problems.length ? `, ${problems.length}টায় সমস্যা` : ''}`);
+    setPage(1);
+    void load(1, search);
+    void reload();
+  }
+
+  return (
+    <div className="space-y-3">
+      <div className={`${PANEL} space-y-2.5`}>
+        <div className="flex flex-col gap-2.5 sm:flex-row">
+          <SearchBox value={search} onChange={(v) => { setSearch(v); setPage(1); }} placeholder="নাম দিয়ে খুঁজুন" />
+          <SelectBox value={cat} onChange={setCat} className="sm:w-56">
+            <option value="auto">ক্যাটাগরি: নাম দেখে</option>
+            {cats.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </SelectBox>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" className={BTN_SKY} disabled={running || !total} onClick={() => setSelected(new Set(allIds))}>সব বাছাই ({total})</button>
+          {selected.size > 0 && <button type="button" className={BTN_LIGHT} disabled={running} onClick={() => setSelected(new Set())}>বাছাই মুছুন</button>}
+        </div>
+        <p className="font-body text-[11.5px] font-semibold text-muted">
+          বাছাই করলে সরাসরি AI লেখার লাইনে যাবে। প্রকাশ না করা পর্যন্ত কাস্টমার দেখবে না। দাম: কেনা দাম + ৳{profit}
+        </p>
+      </div>
+
+      {issues.length > 0 && (
+        <div className="rounded-[20px] border border-amber-200 bg-amber-50 p-3.5 font-body text-[12px] font-semibold text-[#92400E]">
+          <b>এগুলো নেওয়া যায়নি</b>
+          <ul className="mt-1 max-h-56 list-disc overflow-auto pl-4">{issues.map((m, i) => <li key={i}>{m}</li>)}</ul>
+        </div>
+      )}
+
+      {!rows && <Loading />}
+      {rows && rows.length === 0 && <Empty title="নতুন কিছু নেই" hint="স্টক সিঙ্ক অংশে গিয়ে তালিকা রিফ্রেশ করতে পারেন" />}
+
+      <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+        {rows?.map((r) => {
+          const on = selected.has(r.uddoogProductId);
+          return (
+            <div key={r.uddoogProductId} onClick={() => !running && toggle(r.uddoogProductId)}
+              className={`flex cursor-pointer items-center gap-2.5 rounded-[20px] border bg-white p-3 shadow-sh1 transition-all duration-brand active:scale-[0.99] ${on ? 'border-brand-light' : 'border-white/90'}`}>
+              <Checkbox checked={on} onChange={() => !running && toggle(r.uddoogProductId)} label="বাছাই" />
+              <Thumb src={r.thumbnail} />
+              <div className="min-w-0 flex-1">
+                <div className="line-clamp-2 font-body text-[13px] font-extrabold leading-snug text-ink">{r.name}</div>
+                <div className="mt-1 font-body text-[11.5px] font-semibold text-muted">
+                  <b className="text-[13px] font-black text-ink">{taka(r.sitePrice)}</b>
+                  {r.unitProfit ? ` · লাভ ${taka(r.unitProfit)}` : ''} · স্টক {r.stock ?? '?'}{r.status !== 'active' ? ` · ${r.status}` : ''}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {total > PAGE && (
+        <div className="flex items-center justify-center gap-3">
+          <button type="button" className={BTN_LIGHT} disabled={page <= 1 || running} onClick={() => setPage((p) => p - 1)}>আগের</button>
+          <span className="font-body text-[12.5px] font-bold text-muted">{page} / {Math.ceil(total / PAGE)}</span>
+          <button type="button" className={BTN_LIGHT} disabled={page >= Math.ceil(total / PAGE) || running} onClick={() => setPage((p) => p + 1)}>পরের</button>
+        </div>
+      )}
+
+      {(selected.size > 0 || running) && (
+        <>
+          <div className="h-20 lg:hidden" />
+          <div className="fixed inset-x-3 z-[45] mx-auto flex max-w-[420px] items-center gap-3 rounded-[24px] border border-white/90 bg-white p-2.5 pl-4 shadow-sh2 lg:static lg:max-w-none" style={{ bottom: 'calc(92px + env(safe-area-inset-bottom, 0px))' }}>
+            <span className="flex-1 font-body text-[12.5px] font-extrabold text-ink">{progress ? `${progress.done} / ${progress.of} হয়েছে` : `${selected.size}টা বাছাই`}</span>
+            {running
+              ? <button type="button" className={BTN_LIGHT} onClick={() => { stopRef.current = true; }}>থামান</button>
+              : <button type="button" className={BTN} onClick={() => void queue()}>AI লাইনে নিন</button>}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+// ─────────────────────── জোড়া বাকি ───────────────────────
+function MatchTab({ toast, reload }: { toast: (m: string) => void; reload: () => Promise<void> }) {
+  const [items, setItems] = useState<Match[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [view, setView] = useState<'open' | 'out'>('open');
+  const [search, setSearch] = useState('');
+  const [limit, setLimit] = useState(10);
+
+  const load = useCallback(async () => {
+    const r = await getUddoogMatchSuggestions();
+    if (r.ok) setItems(r.data || []);
+    else setError(r.message || 'লোড ব্যর্থ');
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+
+  async function link(localId: number, uddoogId: string) {
+    const r = await linkLocalToUddoog(localId, uddoogId);
+    if (!r.ok) return toast(r.message || 'ব্যর্থ');
+    toast('জোড়া লেগেছে');
+    setItems((p) => p?.filter((x) => x.local.id !== localId) ?? p);
+    void reload();
+  }
+  async function setOut(localId: number, out: boolean) {
+    const r = await setUddoogMatchDismissed(localId, out);
+    if (!r.ok) return toast(r.message || 'ব্যর্থ');
+    toast(out ? 'তালিকা থেকে সরানো হলো (প্রোডাক্ট মোছেনি)' : 'তালিকায় ফিরেছে');
+    setItems((p) => p?.map((x) => (x.local.id === localId ? { ...x, dismissed: out } : x)) ?? p);
+  }
+
+  if (error) return <ErrorNote>{error}</ErrorNote>;
+  if (!items) return <Loading />;
+  const open = items.filter((x) => !x.dismissed);
+  const visible = (view === 'open' ? open : items.filter((x) => x.dismissed))
+    .filter((x) => x.local.name.toLowerCase().includes(search.trim().toLowerCase()));
+
+  return (
+    <div className="space-y-3">
+      <div className={`${PANEL} space-y-2.5`}>
+        <SearchBox value={search} onChange={setSearch} placeholder="আপনার প্রোডাক্ট খুঁজুন" />
+        <Chips<'open' | 'out'> value={view} onChange={(v) => { setView(v); setLimit(10); }} items={[{ id: 'open', label: 'বাকি', count: open.length }, { id: 'out', label: 'বাদ দেওয়া', count: items.length - open.length }]} />
+        <p className="font-body text-[11.5px] font-semibold text-muted">জোড়া দিলে শুধু স্টক মিলবে; নাম, ছবি, দাম বদলাবে না।</p>
+      </div>
+      {!visible.length && <Empty title={view === 'open' ? 'জোড়া বাকি নেই' : 'কিছু বাদ দেওয়া নেই'} />}
+      {visible.slice(0, limit).map((s) => (
+        <MatchCard key={s.local.id} s={s} onLink={link} onOut={() => void setOut(s.local.id, !s.dismissed)} />
+      ))}
+      {visible.length > limit && <button type="button" className={`${BTN_LIGHT} w-full`} onClick={() => setLimit((n) => n + 10)}>আরও দেখুন</button>}
+    </div>
+  );
+}
+
+function MatchCard({ s, onLink, onOut }: { s: Match; onLink: (localId: number, uddoogId: string) => Promise<unknown>; onOut: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [q, setQ] = useState('');
+  const [hits, setHits] = useState<CatalogHit[]>([]);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  async function search(v: string) {
+    setQ(v);
+    const r = await searchUddoogCatalog(v);
+    setHits(r.ok ? r.data || [] : []);
+  }
+  async function pick(id: string) {
+    setBusyId(id);
+    await onLink(s.local.id, id);
+    setBusyId(null);
+  }
+
+  return (
+    <article className={`${CARD} p-3`}>
+      <div className="flex items-start gap-2.5">
+        <Thumb src={s.local.img} />
+        <div className="min-w-0 flex-1">
+          <div className="line-clamp-2 font-body text-[13.5px] font-extrabold leading-snug text-ink">{s.local.name}</div>
+          <div className="mt-1 font-body text-[11.5px] font-semibold text-muted">#{s.local.id} · {taka(s.local.price)}</div>
+        </div>
+      </div>
+      <div className="mt-2.5 flex justify-between gap-2 border-t border-border-base/60 pt-2.5">
+        {s.dismissed
+          ? <button type="button" className={BTN_LIGHT} onClick={onOut}>ফিরিয়ে আনুন</button>
+          : <button type="button" className={BTN_DANGER} onClick={onOut}><Icon name="trash" />বাদ দিন</button>}
+        <button type="button" className={open ? BTN : BTN_SKY} onClick={() => setOpen(!open)}>{open ? 'লুকান' : `জোড়া দিন${s.candidates.length ? ` (${s.candidates.length})` : ''}`}</button>
+      </div>
+      {open && (
+        <div className="animate-soft-fade-in mt-2.5 space-y-2">
+          {s.candidates.map((c) => (
+            <CandidateRow key={c.uddoogProductId} name={c.name} thumb={c.thumbnail} price={c.sellingPrice} stock={c.stock} score={c.score} busy={busyId === c.uddoogProductId} onPick={() => void pick(c.uddoogProductId)} />
+          ))}
+          <input value={q} onChange={(e) => void search(e.target.value)} placeholder="Uddoog-এ নাম দিয়ে খুঁজুন" className={INPUT} />
+          {hits.map((h) => (
+            <CandidateRow key={h.uddoogProductId} name={h.name} thumb={h.thumbnail} price={h.sellingPrice} stock={h.stock} busy={busyId === h.uddoogProductId} onPick={() => void pick(h.uddoogProductId)} />
+          ))}
+        </div>
+      )}
+    </article>
+  );
+}
+
+function CandidateRow({ name, thumb, price, stock, score, busy, onPick }: { name: string; thumb: string | null; price: number | null; stock: number | null; score?: number; busy: boolean; onPick: () => void }) {
+  return (
+    <div className="flex items-center gap-2.5 rounded-2xl border border-border-base/70 p-2">
+      <Thumb src={thumb} />
+      <div className="min-w-0 flex-1">
+        <div className="line-clamp-2 font-body text-[12.5px] font-bold text-ink">{name}</div>
+        <div className="font-body text-[11px] font-semibold text-muted">{taka(price)} · স্টক {stock ?? '?'}{typeof score === 'number' && ` · মিল ${Math.round(score * 100)}%`}</div>
+      </div>
+      <button type="button" disabled={busy} onClick={onPick} className={BTN}>{busy ? '…' : 'এটাই'}</button>
+    </div>
+  );
+}
+
+// ─────────────────────── স্টক সিঙ্ক ───────────────────────
 function ConnTab({ ov, reload, toast }: { ov: UddoogOverview; reload: () => Promise<void>; toast: (m: string) => void }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [report, setReport] = useState<ConnectionReport | null>(null);
@@ -119,17 +353,17 @@ function ConnTab({ ov, reload, toast }: { ov: UddoogOverview; reload: () => Prom
         </div>
       )}
 
-      <div className={CARD}>
+      <div className={PANEL}>
         <div className="grid grid-cols-2 gap-3 text-center sm:grid-cols-4">
           <Stat n={ov.catalogTotal} label="Uddoog ক্যাটালগে" />
-          <Stat n={ov.importable} label="ইমপোর্টযোগ্য" />
+          <Stat n={ov.importable} label="নেওয়া যায়" />
           <Stat n={ov.linked} label="জোড়া" />
           <Stat n={ov.localUnlinked} label="আপনার অজোড়া" />
         </div>
         {ov.catalogRemoved > 0 && <p className="mt-2 text-center font-body text-[12px] text-muted">Uddoog থেকে সরে গেছে: {ov.catalogRemoved}টা</p>}
       </div>
 
-      <div className={`${CARD} space-y-3`}>
+      <div className={`${PANEL} space-y-3`}>
         <div className="flex flex-wrap gap-2">
           <button type="button" className={BTN_LIGHT} disabled={busy !== null || !ov.configured} onClick={() => run('test', uddoogTestConnection, (d) => { setReport(d || null); toast('সংযোগ ঠিক আছে'); })}>
             {busy === 'test' ? 'পরীক্ষা হচ্ছে…' : 'সংযোগ পরীক্ষা'}
@@ -144,7 +378,7 @@ function ConnTab({ ov, reload, toast }: { ov: UddoogOverview; reload: () => Prom
         {error && <p className="rounded-xl bg-red-50 p-3 font-body text-[12.5px] font-semibold text-danger">{error}</p>}
 
         <details className="border-t border-border-base pt-3">
-        <summary className="cursor-pointer font-body text-[12.5px] font-extrabold text-ink">⚙️ সেফটি বাফার (এখন {ov.buffer})</summary>
+        <summary className="cursor-pointer font-body text-[12.5px] font-extrabold text-ink">সেফটি বাফার (এখন {ov.buffer})</summary>
         <div className="mt-2 flex items-end gap-2">
           <label className="flex-1 font-body text-[12.5px] font-bold text-ink">
             সেফটি বাফার (Uddoog স্টক থেকে এতটা বাদ দিয়ে সাইটে দেখাবে)
@@ -154,7 +388,7 @@ function ConnTab({ ov, reload, toast }: { ov: UddoogOverview; reload: () => Prom
               max={50}
               value={buffer}
               onChange={(e) => setBuffer(e.target.value)}
-              className="mt-1 w-full rounded-full border border-border-base/80 bg-white px-4 py-2.5 text-[14px]"
+              className={`${INPUT} mt-1`}
             />
           </label>
           <button
@@ -173,15 +407,15 @@ function ConnTab({ ov, reload, toast }: { ov: UddoogOverview; reload: () => Prom
       </div>
 
       {ov.lastRun && (
-        <div className={`${CARD} font-body text-[12.5px] text-muted`}>
+        <div className={`${PANEL} font-body text-[12.5px] text-muted`}>
           শেষ রান ({ov.lastRun.kind === 'stock' ? 'স্টক সিঙ্ক' : 'ক্যাটালগ'}): {fmtTime(ov.lastRun.at)} —{' '}
-          <b className={ov.lastRun.ok ? 'text-emerald-600' : 'text-danger'}>{ov.lastRun.ok ? 'সফল' : 'ব্যর্থ'}</b>
+          <b className={ov.lastRun.ok ? 'text-success' : 'text-danger'}>{ov.lastRun.ok ? 'সফল' : 'ব্যর্থ'}</b>
           {!ov.lastRun.ok && typeof ov.lastRun.summary.error === 'string' && <div className="mt-1 text-danger">{ov.lastRun.summary.error}</div>}
         </div>
       )}
 
       {report && (
-        <div className={`${CARD} space-y-2 font-body text-[12.5px] text-ink`}>
+        <div className={`${PANEL} space-y-2 font-body text-[12.5px] text-ink`}>
           <h3 className="text-[14px] font-extrabold">পরীক্ষার ফল</h3>
           <p>মোট প্রোডাক্ট: <b>{report.total}</b> · স্ট্যাটাস: {Object.entries(report.statusCounts).map(([k, v]) => `${k} ${v}`).join(', ') || '—'}</p>
           <p>
@@ -204,304 +438,11 @@ function Stat({ n, label }: { n: number; label: string }) {
   );
 }
 
-// ─────────────────────── মেলান ───────────────────────
-function MatchTab({ toast, reload }: { toast: (m: string) => void; reload: () => Promise<void> }) {
-  const [items, setItems] = useState<MatchSuggestion[] | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [skipped, setSkipped] = useState<Set<number>>(new Set());
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    const r = await getUddoogMatchSuggestions();
-    if (r.ok) setItems(r.data || []);
-    else setError(r.message || 'লোড ব্যর্থ');
-    setLoading(false);
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  async function link(localId: number, uddoogId: string) {
-    const r = await linkLocalToUddoog(localId, uddoogId);
-    if (!r.ok) {
-      toast(r.message || 'ব্যর্থ');
-      return;
-    }
-    toast('জোড়া লেগেছে');
-    setItems((prev) => (prev ? prev.filter((x) => x.local.id !== localId) : prev));
-    void reload();
-  }
-
-  if (loading && !items) return <p className="text-center font-body text-[13px] text-muted">লোড হচ্ছে…</p>;
-  if (error) return <p className="rounded-xl bg-red-50 p-3 font-body text-[12.5px] font-semibold text-danger">{error}</p>;
-  const visible = (items || []).filter((x) => !skipped.has(x.local.id));
-  if (!visible.length) return <div className={`${CARD} text-center font-body text-[13px] text-muted`}>মেলানোর মতো অজোড়া প্রোডাক্ট নেই। (আগে &quot;সংযোগ&quot; ট্যাবে &quot;তালিকা রিফ্রেশ&quot; চাপুন)</div>;
-
-  return (
-    <div className="space-y-3">
-      <p className="font-body text-[12.5px] leading-relaxed text-muted">
-        আপনার হাতে-যোগ করা প্রোডাক্টের সাথে Uddoog-এর প্রোডাক্ট জুড়ে দিন — জোড়া লাগলে শুধু স্টক মিলবে, নাম/ছবি/দাম/ডেসক্রিপশন কিছু বদলাবে না।
-        ছবি দেখে নিশ্চিত হয়ে &quot;এটাই&quot; চাপুন।
-      </p>
-      {visible.map((s) => (
-        <MatchCard key={s.local.id} s={s} onLink={link} onSkip={() => setSkipped((p) => new Set(p).add(s.local.id))} />
-      ))}
-    </div>
-  );
-}
-
-function MatchCard({ s, onLink, onSkip }: { s: MatchSuggestion; onLink: (localId: number, uddoogId: string) => Promise<void>; onSkip: () => void }) {
-  const [q, setQ] = useState('');
-  const [hits, setHits] = useState<CatalogHit[]>([]);
-  const [busyId, setBusyId] = useState<string | null>(null);
-
-  async function search(v: string) {
-    setQ(v);
-    const r = await searchUddoogCatalog(v);
-    setHits(r.ok ? r.data || [] : []);
-  }
-  async function pick(id: string) {
-    setBusyId(id);
-    await onLink(s.local.id, id);
-    setBusyId(null);
-  }
-
-  return (
-    <div className={CARD}>
-      <div className="flex items-center gap-3">
-        <Thumb src={s.local.img} />
-        <div className="min-w-0 flex-1">
-          <div className="font-body text-[11px] font-bold uppercase text-muted">আপনার প্রোডাক্ট</div>
-          <div className="break-words font-body text-[13.5px] font-extrabold text-ink">{s.local.name}</div>
-          <div className="font-body text-[12px] text-muted">৳{s.local.price}</div>
-        </div>
-        <button type="button" onClick={onSkip} className="font-body text-[12px] font-bold text-muted">এড়িয়ে যান</button>
-      </div>
-
-      <div className="mt-3 space-y-2">
-        {s.candidates.length === 0 && <p className="font-body text-[12px] text-muted">কাছাকাছি কিছু পাওয়া যায়নি — নিচে খুঁজুন।</p>}
-        {s.candidates.map((c) => (
-          <CandidateRow key={c.uddoogProductId} name={c.name} thumb={c.thumbnail} price={c.sellingPrice} stock={c.stock} score={c.score} busy={busyId === c.uddoogProductId} onPick={() => pick(c.uddoogProductId)} />
-        ))}
-        <input
-          value={q}
-          onChange={(e) => void search(e.target.value)}
-          placeholder="Uddoog-এ নাম দিয়ে খুঁজুন…"
-          className="w-full rounded-full border border-border-base/80 bg-white px-4 py-2.5 font-body text-[13px]"
-        />
-        {hits.map((h) => (
-          <CandidateRow key={h.uddoogProductId} name={h.name} thumb={h.thumbnail} price={h.sellingPrice} stock={h.stock} busy={busyId === h.uddoogProductId} onPick={() => pick(h.uddoogProductId)} />
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function CandidateRow({ name, thumb, price, stock, score, busy, onPick }: { name: string; thumb: string | null; price: number | null; stock: number | null; score?: number; busy: boolean; onPick: () => void }) {
-  return (
-    <div className="flex items-center gap-3 rounded-xl bg-surface-muted p-2">
-      <Thumb src={thumb} />
-      <div className="min-w-0 flex-1">
-        <div className="break-words font-body text-[13px] font-bold text-ink">{name}</div>
-        <div className="font-body text-[11.5px] text-muted">
-          {price !== null ? `৳${price} · ` : ''}স্টক {stock ?? '?'}
-          {typeof score === 'number' && ` · মিল ${Math.round(score * 100)}%`}
-        </div>
-      </div>
-      <button type="button" disabled={busy} onClick={onPick} className={BTN}>{busy ? '…' : 'এটাই'}</button>
-    </div>
-  );
-}
-
-// ─────────────────────── ইমপোর্ট ───────────────────────
-function ImportTab({ toast, reload }: { toast: (m: string) => void; reload: () => Promise<void> }) {
-  const [rows, setRows] = useState<ImportableRow[]>([]);
-  const [allIds, setAllIds] = useState<string[]>([]);
-  const [total, setTotal] = useState(0);
-  const [profit, setProfit] = useState(200);
-  const [page, setPage] = useState(1);
-  const [search, setSearch] = useState('');
-  const [cats, setCats] = useState<{ id: string; name: string }[]>([]);
-  const [cat, setCat] = useState('');
-  const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [running, setRunning] = useState(false);
-  const [progress, setProgress] = useState<{ done: number; of: number } | null>(null);
-  const [issues, setIssues] = useState<string[]>([]);
-  const stopRef = useRef(false);
-  const PAGE = 30;
-
-  const load = useCallback(async (p: number, q: string) => {
-    const r = await listUddoogImportable({ page: p, pageSize: PAGE, search: q });
-    if (r.ok && r.data) {
-      setRows(r.data.rows);
-      setTotal(r.data.total);
-      setAllIds(r.data.allIds);
-      setProfit(r.data.profit);
-    }
-  }, []);
-
-  useEffect(() => {
-    void load(page, search);
-  }, [load, page, search]);
-
-  useEffect(() => {
-    void getUddoogCategoryOptions().then(setCats);
-  }, []);
-
-  function toggle(id: string) {
-    setSelected((prev) => {
-      const n = new Set(prev);
-      if (n.has(id)) n.delete(id);
-      else n.add(id);
-      return n;
-    });
-  }
-
-  async function startImport() {
-    if (!cat) {
-      toast('আগে ক্যাটাগরি বাছাই করুন');
-      return;
-    }
-    const ids = Array.from(selected);
-    if (!ids.length) {
-      toast('কিছু প্রোডাক্ট বাছাই করুন');
-      return;
-    }
-    stopRef.current = false;
-    setRunning(true);
-    setIssues([]);
-    let imported = 0;
-    const problems: string[] = [];
-    for (let i = 0; i < ids.length; i++) {
-      if (stopRef.current) break;
-      setProgress({ done: i, of: ids.length });
-      const name = rows.find((r) => r.uddoogProductId === ids[i])?.name || ids[i];
-      try {
-        const r = await importUddoogProduct(ids[i], cat);
-        if (r.status === 'imported') imported++;
-        else if (r.status !== 'already') problems.push(`${name}: ${r.message || r.status}`);
-      } catch {
-        problems.push(`${name}: সার্ভারে সমস্যা (সময় শেষ হতে পারে) — পরে আবার চেষ্টা করুন`);
-      }
-    }
-    setProgress(null);
-    setRunning(false);
-    setIssues(problems);
-    setSelected(new Set());
-    await finishUddoogImport();
-    toast(`${imported}টা ইমপোর্ট হয়েছে${problems.length ? `, ${problems.length}টায় সমস্যা` : ''}`);
-    void load(1, search);
-    setPage(1);
-    void reload();
-  }
-
-  return (
-    <div className="space-y-3">
-      <div className={`${CARD} space-y-3`}>
-        <p className="font-body text-[12px] font-semibold text-muted">
-          দাম: কেনা দাম + ৳{profit}। ইমপোর্ট শেষ না হওয়া পর্যন্ত পেজ খোলা রাখুন।
-        </p>
-        <div className="flex flex-wrap items-center gap-2">
-          <select value={cat} onChange={(e) => setCat(e.target.value)} className="rounded-full border border-border-base/80 bg-white px-4 py-2.5 font-body text-[13px]">
-            <option value="">ক্যাটাগরি বাছাই…</option>
-            <option value="auto">অটো (নাম দেখে)</option>
-            {cats.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-          </select>
-          <input
-            value={search}
-            onChange={(e) => { setSearch(e.target.value); setPage(1); }}
-            placeholder="নাম দিয়ে খুঁজুন…"
-            className="min-w-[140px] flex-1 rounded-full border border-border-base/80 bg-white px-4 py-2.5 font-body text-[13px]"
-          />
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button type="button" className={BTN_LIGHT} disabled={running} onClick={() => setSelected(new Set(allIds))}>সবগুলো বাছাই ({total})</button>
-          <button type="button" className={BTN_LIGHT} disabled={running} onClick={() => setSelected(new Set())}>বাছাই মুছুন</button>
-          {!running ? (
-            <button type="button" className={BTN} disabled={!selected.size} onClick={() => void startImport()}>ইমপোর্ট ({selected.size})</button>
-          ) : (
-            <button type="button" className={BTN_LIGHT} onClick={() => { stopRef.current = true; }}>থামান</button>
-          )}
-        </div>
-        {selected.size > 0 && !running && (
-          <p className="font-body text-[12px] font-bold text-brand-light">✓ {selected.size}টা প্রোডাক্ট বাছাই করা আছে</p>
-        )}
-        {progress && (
-          <div>
-            <div className="h-2 overflow-hidden rounded-full bg-surface-muted">
-              <div className="h-full bg-brand-light transition-all" style={{ width: `${(progress.done / progress.of) * 100}%` }} />
-            </div>
-            <p className="mt-1 text-center font-body text-[12px] text-muted">{progress.done} / {progress.of}</p>
-          </div>
-        )}
-      </div>
-
-      {issues.length > 0 && (
-        <div className="rounded-2xl border border-amber-300 bg-amber-50 p-3 font-body text-[12px] text-amber-900">
-          <b>এগুলোতে সমস্যা হয়েছে:</b>
-          <ul className="mt-1 max-h-72 list-disc overflow-auto pl-4">{issues.map((m, i) => <li key={i}>{m}</li>)}</ul>
-        </div>
-      )}
-
-      {rows.length === 0 && <div className={`${CARD} text-center font-body text-[13px] text-muted`}>ইমপোর্ট করার মতো কিছু নেই। (আগে &quot;সংযোগ&quot; ট্যাবে &quot;তালিকা রিফ্রেশ&quot; চাপুন)</div>}
-
-      <div className="space-y-2">
-        {rows.map((r) => {
-          const isSel = selected.has(r.uddoogProductId);
-          return (
-            <label
-              key={r.uddoogProductId}
-              data-selected={isSel}
-              className={`flex cursor-pointer items-center gap-3 rounded-2xl border-2 p-3 shadow-sh1 transition-colors duration-150 ${
-                isSel
-                  ? 'border-brand-light bg-brand-light/10 ring-2 ring-brand-light/25'
-                  : 'border-border-base bg-white hover:border-brand-light/40'
-              }`}
-            >
-              <input
-                type="checkbox"
-                checked={isSel}
-                disabled={running}
-                onChange={() => toggle(r.uddoogProductId)}
-                className="h-5 w-5 shrink-0 accent-brand-light"
-              />
-              <Thumb src={r.thumbnail} />
-              <div className="min-w-0 flex-1">
-                <div className={`break-words font-body text-[13px] font-bold ${isSel ? 'text-brand-light' : 'text-ink'}`}>{r.name}</div>
-                <div className="font-body text-[11.5px] text-muted">
-                  {r.sitePrice !== null ? `সাইটে ৳${r.sitePrice}` : 'দাম নেই'}
-                  {r.basePrice !== null ? ` · কেনা ৳${r.basePrice}` : ''}
-                  {r.unitProfit ? ` · লাভ ৳${r.unitProfit}` : ''}
-                  {r.priceMode === 'selling_price' ? ' · (Uddoog-এর selling price)' : ''}
-                  {` · স্টক ${r.stock ?? '?'}`}{r.status !== 'active' ? ` · ${r.status}` : ''}
-                </div>
-              </div>
-              {isSel && (
-                <span aria-hidden="true" className="shrink-0 rounded-full bg-brand-light px-2 py-0.5 font-body text-[10.5px] font-extrabold text-white">বাছাই করা</span>
-              )}
-            </label>
-          );
-        })}
-      </div>
-
-      {total > PAGE && (
-        <div className="flex items-center justify-center gap-3">
-          <button type="button" className={BTN_LIGHT} disabled={page <= 1 || running} onClick={() => setPage((p) => p - 1)}>আগের</button>
-          <span className="font-body text-[12.5px] text-muted">{page} / {Math.ceil(total / PAGE)}</span>
-          <button type="button" className={BTN_LIGHT} disabled={page >= Math.ceil(total / PAGE) || running} onClick={() => setPage((p) => p + 1)}>পরের</button>
-        </div>
-      )}
-    </div>
-  );
-}
-
 // ─────────────────────── জোড়া ───────────────────────
 function LinkedTab({ toast, reload }: { toast: (m: string) => void; reload: () => Promise<void> }) {
   const [rows, setRows] = useState<LinkedRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [asking, setAsking] = useState<LinkedRow | null>(null);
 
   const load = useCallback(async () => {
     const r = await listUddoogLinked();
@@ -519,36 +460,39 @@ function LinkedTab({ toast, reload }: { toast: (m: string) => void; reload: () =
     void load();
   }
   async function unlink(row: LinkedRow) {
-    if (!window.confirm(`"${row.localName}"-এর Uddoog লিংক খুলবেন? (প্রোডাক্টটা মুছবে না, শুধু স্টক সিঙ্ক বন্ধ হবে)`)) return;
+    setAsking(null);
     const r = await unlinkLocalFromUddoog(row.localId);
     toast(r.ok ? 'লিংক খোলা হয়েছে' : r.message || 'ব্যর্থ');
     void load();
     void reload();
   }
 
-  if (error) return <p className="rounded-xl bg-red-50 p-3 font-body text-[12.5px] font-semibold text-danger">{error}</p>;
-  if (!rows) return <p className="text-center font-body text-[13px] text-muted">লোড হচ্ছে…</p>;
-  if (!rows.length) return <div className={`${CARD} text-center font-body text-[13px] text-muted`}>এখনো কিছু জোড়া নেই।</div>;
+  if (error) return <ErrorNote>{error}</ErrorNote>;
+  if (!rows) return <Loading />;
+  if (!rows.length) return <Empty title="এখনো কিছু জোড়া নেই" />;
 
   return (
-    <div className="space-y-2">
+    <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
       {rows.map((r) => (
-        <div key={r.localId} className={`${CARD} !p-3`}>
-          <div className="break-words font-body text-[13.5px] font-extrabold text-ink">{r.localName}</div>
-          <div className="break-words font-body text-[11.5px] text-muted">Uddoog: {r.uddoogName}</div>
-          <div className="mt-2 flex flex-wrap items-center gap-1.5 font-body text-[12px] [&>span]:rounded-full [&>span]:bg-surface-muted [&>span]:px-2.5 [&>span]:py-1">
-            <span>সাইটে স্টক: <b>{r.localStock}</b></span>
-            <span>Uddoog স্টক: <b>{r.uddoogStock ?? '?'}</b></span>
-            <span>দেখানো উচিত: <b>{r.shouldShow ?? '?'}</b></span>
-            {r.removed && <span className="font-bold text-danger">Uddoog থেকে সরে গেছে</span>}
-            {!r.removed && r.status && r.status !== 'active' && <span className="font-bold text-danger">{r.status}</span>}
+        <article key={r.localId} className={`${CARD} p-3`}>
+          <div className="line-clamp-2 font-body text-[13.5px] font-extrabold text-ink">{r.localName}</div>
+          <div className="truncate font-body text-[11px] font-semibold text-muted">Uddoog: {r.uddoogName}</div>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            <Pill>সাইটে {r.localStock}</Pill>
+            <Pill>Uddoog {r.uddoogStock ?? '?'}</Pill>
+            {r.shouldShow !== null && r.shouldShow !== r.localStock && <Pill tone="amber">হওয়া উচিত {r.shouldShow}</Pill>}
+            {r.removed && <Pill tone="red">Uddoog থেকে সরে গেছে</Pill>}
+            {!r.removed && r.status && r.status !== 'active' && <Pill tone="red">{r.status}</Pill>}
           </div>
-          <div className="mt-2 flex gap-2">
-            <button type="button" className={BTN_LIGHT} onClick={() => void toggleSync(r)}>{r.stockSync ? 'স্টক সিঙ্ক: চালু' : 'স্টক সিঙ্ক: বন্ধ'}</button>
-            <button type="button" className={BTN_LIGHT} onClick={() => void unlink(r)}>লিংক খুলুন</button>
+          <div className="mt-2.5 flex gap-2 border-t border-border-base/60 pt-2.5">
+            <button type="button" className={`${r.stockSync ? BTN_SKY : BTN_LIGHT} flex-1`} onClick={() => void toggleSync(r)}>{r.stockSync ? 'স্টক সিঙ্ক চালু' : 'স্টক সিঙ্ক বন্ধ'}</button>
+            <button type="button" className={BTN_LIGHT} onClick={() => setAsking(r)}>লিংক খুলুন</button>
           </div>
-        </div>
+        </article>
       ))}
+      {asking && (
+        <ConfirmDialog title="লিংক খুলবেন?" message={`${asking.localName}: প্রোডাক্ট মুছবে না, শুধু স্টক সিঙ্ক বন্ধ হবে।`} confirmLabel="লিংক খুলুন" onConfirm={() => void unlink(asking)} onCancel={() => setAsking(null)} />
+      )}
     </div>
   );
 }

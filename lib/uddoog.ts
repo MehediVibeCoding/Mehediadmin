@@ -289,6 +289,41 @@ export interface UddoogFinanceData {
   earnings: Record<string, unknown>[];
 }
 
+/** GET /connect/orders — সাম্প্রতিক অর্ডার (হাতে জোড়া দেওয়ার তালিকার জন্য) */
+export async function fetchUddoogOrderList(): Promise<Record<string, unknown>[]> {
+  return asList(await uddoogGet('/connect/orders'), 'orders');
+}
+
+/** GET /connect/finances/earnings — অর্ডার ধরে আয় */
+export async function fetchUddoogEarnings(): Promise<Record<string, unknown>[]> {
+  return asList(await uddoogGet('/connect/finances/earnings'), 'earnings');
+}
+
+export interface UddoogSales {
+  totals: Record<string, number>;
+  byStatus: { label: string; count: number }[];
+  byPayment: { label: string; count: number }[];
+  topProducts: { name: string; quantity: number; revenue: number }[];
+}
+
+/** GET /connect/sales — বিক্রির সারাংশ */
+export async function fetchUddoogSales(range: { from?: string; to?: string }): Promise<UddoogSales> {
+  const data = asRecord(await uddoogGet('/connect/sales' + qs({ from: range.from, to: range.to })));
+  const totals: Record<string, number> = {};
+  for (const [k, v] of Object.entries(data)) {
+    const n = toNum(v);
+    if (n !== null) totals[k] = n;
+  }
+  const group = (key: string, field: string) =>
+    asList(data[key], key).map((r) => ({ label: String(r[field] ?? ''), count: toNum(r.count) ?? 0 }));
+  return {
+    totals,
+    byStatus: group('by_status', 'status'),
+    byPayment: group('by_payment_status', 'payment_status'),
+    topProducts: asList(data.top_products, 'top_products').map((r) => ({ name: String(r.name ?? ''), quantity: toNum(r.quantity) ?? 0, revenue: toNum(r.revenue) ?? 0 })),
+  };
+}
+
 export async function fetchUddoogFinance(range: { from?: string; to?: string }): Promise<UddoogFinanceData> {
   const rq = qs({ from: range.from, to: range.to });
   const [summaryRaw, payoutsRaw, earningsRaw] = await Promise.all([

@@ -151,7 +151,7 @@ export default function QuickActions() {
             </svg>
           </span>
           <span className="min-w-0 flex-1">
-            <span className="block font-body text-[13.5px] font-extrabold text-ink">বিকাশ লেনদেন</span>
+            <span className="block font-body text-[13.5px] font-extrabold text-ink">লেনদেন</span>
             <span className="block font-body text-[11px] font-medium text-muted">অব্যবহৃত SMS মিলিয়ে নিন</span>
           </span>
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-muted/60 transition-transform duration-brand group-hover:translate-x-0.5 group-hover:text-brand-light">

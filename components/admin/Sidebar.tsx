@@ -97,7 +97,7 @@ const NAV_SECTIONS: NavSection[] = [
       },
       {
         href: '/bkash-transactions',
-        label: 'বিকাশ লেনদেন',
+        label: 'লেনদেন',
         enabled: true,
         icon: (
           <>

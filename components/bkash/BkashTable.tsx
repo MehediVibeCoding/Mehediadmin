@@ -25,9 +25,9 @@ const money = (n: number) =>
 
 // ১১ ডিজিট হলে 01812-344455 ধরনের সাজানো রূপ
 const fmtPhone = (n: string) => (/^\d{11}$/.test(n) ? `${n.slice(0, 5)}-${n.slice(5)}` : n || '—');
-// ব্যাংকের টাকায় ফোন নম্বর থাকে না — ব্যাংকের নাম দেখাই; নগদের টাকায় নম্বরের পাশে (নগদ) লেখা থাকে
+// টাকা আসে দুই জায়গায়: নগদে, বা বিকাশে (ব্যাংকের টাকাও বাংলা QR দিয়ে বিকাশেই আসে, তাতে ফোন নম্বর থাকে না)
 const fmtSender = (p: { sender_number: string; bank_name: string | null; provider: string }) =>
-  p.sender_number ? `${fmtPhone(p.sender_number)}${p.provider === 'nagad' ? ' (নগদ)' : ''}` : p.bank_name ? `${p.bank_name} (ব্যাংক)` : '—';
+  p.sender_number ? `${fmtPhone(p.sender_number)} (${p.provider === 'nagad' ? 'নগদ' : 'বিকাশ'})` : p.bank_name ? `${p.bank_name} (ব্যাংক থেকে বিকাশে)` : '—';
 
 // বাংলাদেশ সময়ে (UTC+6) তারিখ ও সময় আলাদাভাবে
 export function formatBkashDateTime(iso: string): { date: string; time: string } {
@@ -118,7 +118,7 @@ export default function BkashTable({ payments, openingOrderId, onOpenOrder, onVi
             <path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4" />
           </svg>
         </span>
-        <span className="font-body text-[14px] font-extrabold text-ink">কোনো বিকাশ পেমেন্ট পাওয়া যায়নি</span>
+        <span className="font-body text-[14px] font-extrabold text-ink">কোনো পেমেন্ট পাওয়া যায়নি</span>
         <span className="font-body text-[12px] font-medium text-muted">ফিল্টার বদলে বা রিসেট করে আবার দেখুন</span>
       </div>
     );
