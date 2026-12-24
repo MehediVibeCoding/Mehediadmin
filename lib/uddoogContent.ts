@@ -31,8 +31,31 @@ function decode(s: string): string {
 type Kind = 'h' | 'li' | 'p';
 interface Line { kind: Kind; text: string }
 
+// লেখার মাঝখানে গুঁজে দেওয়া "<strong>Features</strong> 1. ..." ধরনের শিরোনামকে আলাদা লাইনে আনা
+const INLINE_HEADING =
+  /<(strong|b)\b[^>]*>(\s*(?:key |main )?(?:features?|specifications?|description|packag(?:e|ing) ?(?:contents?|includes?|list)?|(?:what.?s )?in the box)(?:\s|&nbsp;)*[:：]?(?:\s|&nbsp;)*)<\/\1>/gi;
+
+/** "1.ক 2. খ 3.গ ..." এক লাইনে থাকলে আলাদা আইটেমে ভাঙা; পরপর অন্তত ৩টা না মিললে null */
+function splitNumbered(text: string): string[] | null {
+  const marks: { start: number; end: number }[] = [];
+  let from = 0;
+  for (let n = 1; ; n++) {
+    const re = new RegExp(`(^|\\s)${n}[.)]\\s*`, 'g');
+    re.lastIndex = from;
+    const m = re.exec(text);
+    if (!m) break;
+    marks.push({ start: m.index, end: re.lastIndex });
+    from = re.lastIndex;
+  }
+  if (marks.length < 3) return null;
+  const items = marks.map((m, i) => text.slice(m.end, marks[i + 1]?.start).trim()).filter(Boolean);
+  const lead = text.slice(0, marks[0].start).trim();
+  return lead ? [lead, ...items] : items;
+}
+
 function toLines(html: string): Line[] {
   const marked = html
+    .replace(INLINE_HEADING, '<br>$2<br>')
     .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/<(script|style|video|figure|iframe)[^>]*>[\s\S]*?<\/\1>/gi, '')
     .replace(/\[\/?[a-z_]+(?:\s[^\]]*)?\]/gi, '') // WordPress শর্টকোড
@@ -56,7 +79,9 @@ function toLines(html: string): Line[] {
       .replace(/\s+/g, ' ')
       .replace(/^[\s•●▪✔✓*·]+|\s+$/g, '');
     if (!text) { pendingKind = kind ?? pendingKind; continue; }
-    out.push({ kind: kind ?? pendingKind ?? (/^\s*[•●▪✔✓]/.test(raw) ? 'li' : 'p'), text });
+    const items = splitNumbered(text);
+    if (items) items.forEach((t) => out.push({ kind: 'li', text: t }));
+    else out.push({ kind: kind ?? pendingKind ?? (/^\s*[•●▪✔✓]/.test(raw) ? 'li' : 'p'), text });
     pendingKind = null;
   }
   return out;

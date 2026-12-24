@@ -11,6 +11,7 @@ import { uploadToR2 } from '@/lib/r2';
 import { validateImageUpload, MAX_UPLOAD_BYTES } from '@/lib/uploadValidation';
 import { invalidateProductsData } from '@/lib/adminCache';
 import { revalidateVangcurCatalog } from '@/lib/revalidateVangcurCatalog';
+import { getAiConfig } from '@/lib/aiContent/pipeline';
 import { getCategories } from '@/app/actions/categories';
 import { computeSitePrice } from '@/lib/uddoogPricing';
 import {
@@ -585,6 +586,10 @@ export async function importUddoogProduct(uddoogProductId: string, categoryId: s
     if (linkErr) {
       await supabase.from('custom_products').delete().eq('id', created.id);
       return { status: 'error', message: 'লিংক সেভ ব্যর্থ: ' + linkErr.message };
+    }
+    // AI লেখকের সুইচ চালু থাকলে নতুন প্রোডাক্ট সাথে সাথে লাইনে যায় (ব্যর্থ হলেও ইমপোর্ট আটকায় না)
+    if ((await getAiConfig()).autoEnqueue) {
+      await supabase.from('uddoog_ai_jobs').upsert({ product_id: created.id, status: 'queued' }, { onConflict: 'product_id' });
     }
     return { status: 'imported', localId: Number(created.id) };
   } catch (e) {
