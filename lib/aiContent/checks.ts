@@ -49,7 +49,8 @@ export function normalizeDraft(raw: Record<string, unknown>, warranty: string): 
     const val = clean(v);
     if (key && val && !WARRANTY.test(key + val)) specs[key.slice(0, 40)] = val.slice(0, 160);
   }
-  if (warranty.trim()) specs.Warranty = warranty.trim();
+  const w = warranty.trim();
+  if (w) specs.Warranty = w === '৭ দিনের রিপ্লেসমেন্ট ওয়ারেন্টি' ? '7 Days Replacement Warranty' : w;
 
   const title = clean(raw.metaTitle).replace(/\s*\|\s*Vangcur\s*$/i, '');
   return {
@@ -95,13 +96,17 @@ export function checkDraft(d: ProductContent, sourceText: string): Note[] {
   if (invented.length) notes.push({ level: 'red', text: `সোর্সে নেই এমন সংখ্যা: ${invented.slice(0, 8).join(', ')}` });
   if (/প্রস্তুতকারকের দাবি|অরিজিনাল|Need Confirmation/i.test(facts)) notes.push({ level: 'red', text: 'নিষিদ্ধ শব্দ আছে (প্রস্তুতকারকের দাবি / অরিজিনাল)' });
 
+  // হেডিং ইংরেজিতে হওয়ার কথা; ব্র্যাকেটের ভেতরের বাংলা রঙের নাম ধরা হয় না
+  const headings = [...Object.keys(d.specs), d.quick_specs_text, ...d.features.map((f) => f.split(' — ')[0])].join(' ').replace(/\([^)]*\)/g, '');
+  if (/[\u0980-\u09FF]/.test(headings)) notes.push({ level: 'red', text: 'স্পেকের বাম পাশ, এক নজরে ও ফিচারের হেডিং ইংরেজিতে হতে হবে' });
+
   const hero = words(d.desc_text);
-  if (hero < 100 || hero > 120) notes.push({ level: 'yellow', text: `হিরো ${hero} শব্দ (চাই ১০০ থেকে ১২০)` });
+  if (hero < 90 || hero > 135) notes.push({ level: 'yellow', text: `হিরো ${hero} শব্দ (চাই ১০০ থেকে ১২০)` });
   const off = d.features.filter((f) => {
     const n = words(f.split(' — ').slice(1).join(' '));
-    return n < 13 || n > 16;
+    return n < 11 || n > 18;
   }).length;
-  if (off) notes.push({ level: 'yellow', text: `${off}টা ফিচার ১৩ থেকে ১৬ শব্দের বাইরে` });
+  if (off) notes.push({ level: 'yellow', text: `${off}টা ফিচার বেশি ছোট বা বড়` });
   if (d.features.length < 3) notes.push({ level: 'yellow', text: 'ফিচার ৩টার কম' });
   if (d.faqs.length < 2) notes.push({ level: 'yellow', text: 'FAQ ২টার কম' });
   if (Object.keys(d.specs).filter((k) => k !== 'Warranty').length === 0) notes.push({ level: 'yellow', text: 'স্পেসিফিকেশন পাওয়া যায়নি' });

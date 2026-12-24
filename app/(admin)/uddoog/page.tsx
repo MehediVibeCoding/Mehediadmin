@@ -18,7 +18,6 @@ export default async function UddoogPage() {
           </>
         }
         title="Uddoog ড্রপশিপিং"
-        subtitle="প্রোডাক্ট লিস্টিং আনা ও স্টক মেলানো"
       />
       <UddoogShell initial={overview} />
     </div>

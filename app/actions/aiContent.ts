@@ -7,7 +7,7 @@ import { createServiceRoleClient } from '@/lib/supabase/server';
 import { fetchAllRows } from '@/lib/fetchAllRows';
 import { invalidateProductsData } from '@/lib/adminCache';
 import { revalidateVangcurCatalog } from '@/lib/revalidateVangcurCatalog';
-import { setUddoogSetting } from '@/lib/uddoogSync';
+import { getUddoogSetting, setUddoogSetting } from '@/lib/uddoogSync';
 import { CONTENT_COLUMNS, JOBS, contentHash, getAiConfig, processNextStep } from '@/lib/aiContent/pipeline';
 import { cloudflareJson, listGeminiModels, pickModels, tavilySearch } from '@/lib/aiContent/providers';
 import type { AiConfig, Flag, Note, ProductContent, SearchHit, StepResult } from '@/lib/aiContent/types';
@@ -22,6 +22,7 @@ export interface AiRow {
   status: 'new' | 'queued' | 'written' | 'ready' | 'published' | 'failed';
   flag: Flag | null;
   error: string | null;
+  stage: 'writing' | 'auditing' | 'waiting' | null;
 }
 
 export interface AiDetail {
@@ -40,7 +41,7 @@ export async function getAiState(): Promise<{ config: AiConfig; rows: AiRow[] }>
     getAiConfig(),
     fetchAllRows<{ local_product_id: number; origin: string }>(db, 'uddoog_product_links', 'local_product_id, origin', 'created_at', true),
     fetchAllRows<{ id: number; name: string; imgs: string[] | null }>(db, 'custom_products', 'id, name, imgs', 'id', true),
-    fetchAllRows<{ product_id: number; status: AiRow['status']; flag: Flag | null; error: string | null }>(db, JOBS, 'product_id, status, flag, error', 'product_id', true),
+    fetchAllRows<{ product_id: number; status: AiRow['status']; flag: Flag | null; error: string | null; locked_until: string | null }>(db, JOBS, 'product_id, status, flag, error, locked_until', 'product_id', true),
   ]);
   const byId = new Map(products.map((p) => [Number(p.id), p]));
   const jobById = new Map(jobs.map((j) => [Number(j.product_id), j]));
@@ -51,7 +52,9 @@ export async function getAiState(): Promise<{ config: AiConfig; rows: AiRow[] }>
       const p = byId.get(id)!;
       const j = jobById.get(id);
       const img = p.imgs?.[0] || '';
-      return { productId: id, name: p.name, image: img.startsWith('http') ? img : null, status: j?.status ?? 'new', flag: j?.flag ?? null, error: j?.error ?? null } as AiRow;
+      const busy = !!j?.locked_until && Date.parse(j.locked_until) > Date.now() && ['queued', 'written'].includes(j.status);
+      const stage = !busy ? null : j.error ? 'waiting' : j.status === 'written' ? 'auditing' : 'writing';
+      return { productId: id, name: p.name, image: img.startsWith('http') ? img : null, status: j?.status ?? 'new', flag: j?.flag ?? null, error: j?.error ?? null, stage } as AiRow;
     })
     .sort((a, b) => b.productId - a.productId);
   return { config, rows };
@@ -95,7 +98,12 @@ export async function enqueueAi(ids: number[]): Promise<Result> {
 
 export async function removeAiJob(id: number): Promise<Result> {
   await requireAdmin();
-  const { error } = await createServiceRoleClient().from(JOBS).delete().eq('product_id', id).in('status', ['queued', 'written', 'failed']);
+  const db = createServiceRoleClient();
+  const { data: job } = await db.from(JOBS).select('backup').eq('product_id', id).maybeSingle();
+  // আগে প্রকাশ হয়ে থাকলে সারি মোছা যাবে না, নইলে আগের লেখার ব্যাকআপ হারায়
+  const { error } = job?.backup
+    ? await db.from(JOBS).update({ status: 'published', feedback: null, error: null, locked_until: null }).eq('product_id', id)
+    : await db.from(JOBS).delete().eq('product_id', id).in('status', ['queued', 'written', 'failed']);
   return error ? { ok: false, message: error.message } : { ok: true, message: 'লাইন থেকে সরানো হলো' };
 }
 
@@ -126,17 +134,16 @@ export async function saveAiDraft(id: number, draft: ProductContent): Promise<Re
   return error ? { ok: false, message: error.message } : { ok: true, message: 'খসড়া সেভ হয়েছে' };
 }
 
-function afterWrite(id: number) {
+function afterWrite(id?: number) {
   revalidatePath('/products');
   invalidateProductsData();
   after(async () => {
-    await revalidateVangcurCatalog({ productId: id, changeType: 'content' });
+    await revalidateVangcurCatalog(id ? { productId: id, changeType: 'content' } : undefined);
   });
 }
 
 /** খসড়া → আসল প্রোডাক্ট। খালি ঘর দিয়ে আগের লেখা মোছা হয় না। needsForce = এর মধ্যে কেউ হাতে বদলেছে। */
-export async function publishAi(id: number, force = false): Promise<Result & { needsForce?: boolean }> {
-  await requireAdmin();
+async function applyDraft(id: number, force: boolean): Promise<Result & { needsForce?: boolean }> {
   try {
     const db = createServiceRoleClient();
     const [{ data: job }, { data: product }] = await Promise.all([
@@ -151,17 +158,36 @@ export async function publishAi(id: number, force = false): Promise<Result & { n
     const update: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(job.draft as ProductContent)) {
       const empty = !v || (Array.isArray(v) && !v.length);
-      if (empty || (k === 'name_bn' && current.name_bn)) continue;
+      // পাওয়ার কানেকশন ফাঁকা হলে পুরনো লেখাটাও মুছবে
+      if ((empty && k !== 'power_info') || (k === 'name_bn' && current.name_bn)) continue;
       update[k] = v;
     }
     const { error } = await db.from('custom_products').update({ ...update, updated_at: new Date().toISOString() }).eq('id', id);
     if (error) return { ok: false, message: error.message };
     await db.from(JOBS).update({ status: 'published', backup: current, base_hash: contentHash({ ...current, ...update }), updated_at: new Date().toISOString() }).eq('product_id', id);
-    afterWrite(id);
     return { ok: true, message: 'প্রোডাক্টে বসেছে' };
   } catch (e) {
     return fail(e);
   }
+}
+
+export async function publishAi(id: number, force = false): Promise<Result & { needsForce?: boolean }> {
+  await requireAdmin();
+  const r = await applyDraft(id, force);
+  if (r.ok) afterWrite(id);
+  return r;
+}
+
+/** সবুজ চিহ্নের সব খসড়া। হাতে বদলানো প্রোডাক্ট বাদ যায়; লাইভ সাইটের জন্য একবারই জানানো হয় */
+export async function publishAllGreen(): Promise<Result> {
+  await requireAdmin();
+  const { data, error } = await createServiceRoleClient().from(JOBS).select('product_id').eq('status', 'ready').eq('flag', 'green').limit(50);
+  if (error) return { ok: false, message: error.message };
+  let done = 0;
+  for (const j of data || []) if ((await applyDraft(Number(j.product_id), false)).ok) done++;
+  if (done) afterWrite();
+  const skipped = (data?.length || 0) - done;
+  return { ok: done > 0, message: `${done}টা বসেছে${skipped ? `, ${skipped}টা হাতে দেখে নিন` : ''}। লাইভ করতে “প্রকাশ করুন” চাপুন` };
 }
 
 export async function revertAi(id: number): Promise<Result> {
@@ -198,4 +224,15 @@ export async function testAiConnections(): Promise<{ name: string; ok: boolean; 
       return 'GPT-OSS 120B চলছে';
     }),
   ]);
+}
+
+export interface UddoogPulse { paused: boolean; auto: boolean; ready: number; waiting: number; failed: number }
+
+/** পেজের ওপরের "এক নজরে" অংশের হালকা সারাংশ */
+export async function getUddoogPulse(): Promise<UddoogPulse> {
+  await requireAdmin();
+  const [config, { data }] = await Promise.all([getAiConfig(), createServiceRoleClient().from(JOBS).select('status')]);
+  const until = await getUddoogSetting<string | null>('ai_pause_until', null);
+  const n = (...s: string[]) => (data || []).filter((r) => s.includes(r.status)).length;
+  return { paused: !!until && Date.parse(until) > Date.now(), auto: config.auto, ready: n('ready'), waiting: n('queued', 'written'), failed: n('failed') };
 }
