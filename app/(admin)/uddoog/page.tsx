@@ -3,7 +3,7 @@ import UddoogShell from '@/components/uddoog/UddoogShell';
 import { getUddoogOverview } from '@/app/actions/uddoog';
 
 // ইমপোর্টে ছবি নামানো/আপলোডে সময় লাগে — Vercel ফাংশনের সীমা বাড়ানো (Hobby প্ল্যানে সর্বোচ্চ ৬০ সেকেন্ড)
-export const maxDuration = 60;
+export const maxDuration = 300;
 export const dynamic = 'force-dynamic';
 
 export default async function UddoogPage() {

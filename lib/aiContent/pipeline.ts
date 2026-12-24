@@ -109,7 +109,9 @@ async function writeStep(job: Job, cfg: AiConfig, deadline: number): Promise<Ste
     const left = deadline - Date.now();
     if (left < 8000) break;
     try {
-      raw = await geminiJson(model, WRITER_SYSTEM, user, left);
+      // প্রথম মডেল যেন পুরো সময় খেয়ে না ফেলে, পরেরটার জন্য সময় থাকে
+      const isLast = model === models[models.length - 1];
+      raw = await geminiJson(model, WRITER_SYSTEM, user, isLast ? left : Math.min(left, 180_000));
       used = model;
       break;
     } catch (e) {
@@ -160,7 +162,8 @@ async function auditStep(job: Job, deadline: number): Promise<StepResult> {
 }
 
 export async function processNextStep(): Promise<StepResult> {
-  const deadline = Date.now() + 52_000;
+  // Vercel Hobby সর্বোচ্চ ৩০০ সেকেন্ড; বড় মডেল (Helium) লিখতে কয়েক মিনিট নিতে পারে
+  const deadline = Date.now() + 285_000;
   const pause = await getUddoogSetting<string | null>('ai_pause_until', null);
   if (pause && Date.parse(pause) > Date.now()) return { state: 'paused', message: 'মডেলের সীমা শেষ, একটু পরে আবার চলবে।' };
 

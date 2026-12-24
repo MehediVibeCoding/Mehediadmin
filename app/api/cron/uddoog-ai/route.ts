@@ -5,7 +5,7 @@ import { getAiConfig, processNextStep } from '@/lib/aiContent/pipeline';
 
 // pg_cron প্রতি ২ মিনিটে এখানে আসে (অটো চালু থাকলে)। চাবি ডাটাবেজের uddoog_ai_secret টেবিলে।
 export const dynamic = 'force-dynamic';
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 export async function POST(req: NextRequest) {
   const { data } = await createServiceRoleClient().from('uddoog_ai_secret').select('value').eq('id', 1).maybeSingle();
