@@ -157,6 +157,7 @@ const loadDashboardCached = adminCached(
       supabase
         .from('custom_products')
         .select('id, name, stock, imgs, sort_order')
+        .eq('is_hidden', false)
         .or(`stock.is.null,stock.lte.${LOW_STOCK_LIMIT}`)
         .order('sort_order', { ascending: true }),
       safe(loadInsights(), EMPTY_INSIGHTS),

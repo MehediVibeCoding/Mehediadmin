@@ -5,15 +5,12 @@ import { requireAdmin } from '@/lib/auth-guard';
 import { createServiceRoleClient } from '@/lib/supabase/server';
 import { isValidUuid } from '@/lib/security';
 import { fetchAllRows } from '@/lib/fetchAllRows';
-import { fetchUddoogFinance, type UddoogFinanceData } from '@/lib/uddoog';
+import { fetchUddoogEarnings, fetchUddoogFinance, fetchUddoogOrderList, fetchUddoogSales, type UddoogFinanceData, type UddoogSales } from '@/lib/uddoog';
 import {
   clearUddoogOrderLink,
-  pushOrderToUddoog,
   refreshUddoogOrderStatus,
   setManualUddoogOrderNo,
-  type PushOutcome,
 } from '@/lib/uddoogOrders';
-import { setUddoogSetting } from '@/lib/uddoogSync';
 import type { ActionResult } from '@/app/actions/uddoog';
 
 function errMsg(e: unknown): string {
@@ -46,6 +43,10 @@ export interface UddoogOrderRowView {
     error: string | null;
     attempts: number;
     sentAt: string | null;
+    /** Uddoog-এ অর্ডারটা কত টাকার */
+    total: number | null;
+    /** Uddoog অনুযায়ী আপনার লাভ */
+    earning: number | null;
   } | null;
 }
 
@@ -53,7 +54,7 @@ export async function listUddoogOrders(): Promise<ActionResult<UddoogOrderRowVie
   await requireAdmin();
   try {
     const supabase = createServiceRoleClient();
-    const [{ data: orders, error }, links, olinks] = await Promise.all([
+    const [{ data: orders, error }, links, olinks, earnings] = await Promise.all([
       supabase
         .from('orders')
         .select('id, order_num, status, customer_name, customer_phone, items, total, advance_paid, created_at, delivery_ref')
@@ -63,8 +64,13 @@ export async function listUddoogOrders(): Promise<ActionResult<UddoogOrderRowVie
       fetchAllRows<{
         order_id: string; state: string; origin: string; uddoog_order_no: string | null; uddoog_status: string | null;
         uddoog_payment_status: string | null; error: string | null; attempts: number; sent_at: string | null;
-      }>(supabase, 'uddoog_order_links', 'order_id, state, origin, uddoog_order_no, uddoog_status, uddoog_payment_status, error, attempts, sent_at', 'created_at', true),
+        response: { total?: unknown } | null;
+      }>(supabase, 'uddoog_order_links', 'order_id, state, origin, uddoog_order_no, uddoog_status, uddoog_payment_status, error, attempts, sent_at, response', 'created_at', true),
+      // আয় আনা না গেলেও অর্ডারের তালিকা দেখাবে
+      fetchUddoogEarnings().catch(() => [] as Record<string, unknown>[]),
     ]);
+    const earningByNo = new Map(earnings.map((e) => [String(e.order_no ?? e.id ?? ''), Number(e.earning)]));
+    const num = (v: unknown) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
     if (error) return { ok: false, message: error.message };
     const linkedIds = new Set(links.map((l) => Number(l.local_product_id)));
     const olinkMap = new Map(olinks.map((l) => [l.order_id, l]));
@@ -100,6 +106,8 @@ export async function listUddoogOrders(): Promise<ActionResult<UddoogOrderRowVie
               error: ol.error,
               attempts: Number(ol.attempts) || 0,
               sentAt: ol.sent_at,
+              total: num(ol.response?.total),
+              earning: num(earningByNo.get(ol.uddoog_order_no ?? '')),
             }
           : null,
       });
@@ -110,31 +118,7 @@ export async function listUddoogOrders(): Promise<ActionResult<UddoogOrderRowVie
   }
 }
 
-// ══════════ সুইচ ══════════
-export async function setUddoogOrdersEnabled(enabled: boolean): Promise<ActionResult> {
-  await requireAdmin();
-  try {
-    await setUddoogSetting('orders_enabled', enabled === true);
-    revalidatePath('/uddoog');
-    return { ok: true };
-  } catch (e) {
-    return { ok: false, message: errMsg(e) };
-  }
-}
-
-// ══════════ পাঠানো / রিফ্রেশ / ম্যানুয়াল ══════════
-export async function pushUddoogOrderNow(orderId: string): Promise<ActionResult<PushOutcome>> {
-  await requireAdmin();
-  if (!isValidUuid(orderId)) return { ok: false, message: 'অর্ডার আইডি সঠিক নয়' };
-  try {
-    const outcome = await pushOrderToUddoog(orderId);
-    revalidatePath('/uddoog');
-    return { ok: true, data: outcome };
-  } catch (e) {
-    return { ok: false, message: errMsg(e) };
-  }
-}
-
+// ══════════ রিফ্রেশ / হাতে জোড়া ══════════
 export async function refreshUddoogOrder(orderId: string): Promise<ActionResult> {
   await requireAdmin();
   if (!isValidUuid(orderId)) return { ok: false, message: 'অর্ডার আইডি সঠিক নয়' };
@@ -170,7 +154,11 @@ export async function saveManualUddoogOrderNo(orderId: string, orderNo: string):
   await requireAdmin();
   if (!isValidUuid(orderId)) return { ok: false, message: 'অর্ডার আইডি সঠিক নয়' };
   const r = await setManualUddoogOrderNo(orderId, orderNo);
-  if (r.ok) revalidatePath('/uddoog');
+  if (r.ok) {
+    // জোড়া দেওয়ার সাথে সাথে স্ট্যাটাস ও দাম আনা (না পারলেও জোড়া থাকবে)
+    await refreshUddoogOrderStatus(orderId).catch(() => null);
+    revalidatePath('/uddoog');
+  }
   return r.ok ? { ok: true } : { ok: false, message: r.message };
 }
 
@@ -182,10 +170,51 @@ export async function removeUddoogOrderLink(orderId: string): Promise<ActionResu
   return r.ok ? { ok: true } : { ok: false, message: r.message };
 }
 
+export interface RemoteUddoogOrder {
+  orderNo: string;
+  customer: string;
+  total: number | null;
+  status: string;
+  createdAt: string | null;
+  /** আগেই কোনো অর্ডারের সাথে জোড়া */
+  used: boolean;
+}
+
+export async function listRemoteUddoogOrders(): Promise<ActionResult<RemoteUddoogOrder[]>> {
+  await requireAdmin();
+  try {
+    const supabase = createServiceRoleClient();
+    const [list, { data: ol }] = await Promise.all([
+      fetchUddoogOrderList(),
+      supabase.from('uddoog_order_links').select('uddoog_order_no').not('uddoog_order_no', 'is', null),
+    ]);
+    const used = new Set((ol || []).map((x) => String(x.uddoog_order_no)));
+    return {
+      ok: true,
+      data: list.map((o) => {
+        const c = (o.customer && typeof o.customer === 'object' ? o.customer : {}) as Record<string, unknown>;
+        const orderNo = String(o.order_no ?? o.id ?? '');
+        return {
+          orderNo,
+          customer: [c.name, c.mobile].filter(Boolean).join(' · '),
+          total: Number.isFinite(Number(o.total)) ? Number(o.total) : null,
+          status: String(o.status ?? ''),
+          createdAt: typeof o.created_at === 'string' ? o.created_at : null,
+          used: used.has(orderNo),
+        };
+      }).filter((o) => o.orderNo),
+    };
+  } catch (e) {
+    return { ok: false, message: errMsg(e) };
+  }
+}
+
 // ══════════ ফাইন্যান্স (শুধু পড়া, কিছু সেভ হয় না) ══════════
 export interface FinanceView extends UddoogFinanceData {
   /** Uddoog ORD- নম্বর → আপনার VC- অর্ডার নম্বর */
   vcByOrderNo: Record<string, string>;
+  /** বিক্রির সারাংশ; আনা না গেলে null */
+  sales: UddoogSales | null;
 }
 
 export async function getUddoogFinance(range: { from?: string; to?: string }): Promise<ActionResult<FinanceView>> {
@@ -194,7 +223,7 @@ export async function getUddoogFinance(range: { from?: string; to?: string }): P
   const from = range.from && re.test(range.from) ? range.from : undefined;
   const to = range.to && re.test(range.to) ? range.to : undefined;
   try {
-    const data = await fetchUddoogFinance({ from, to });
+    const [data, sales] = await Promise.all([fetchUddoogFinance({ from, to }), fetchUddoogSales({ from, to }).catch(() => null)]);
     const supabase = createServiceRoleClient();
     const { data: ol } = await supabase.from('uddoog_order_links').select('order_id, uddoog_order_no').not('uddoog_order_no', 'is', null);
     const vcByOrderNo: Record<string, string> = {};
@@ -206,7 +235,7 @@ export async function getUddoogFinance(range: { from?: string; to?: string }): P
         if (n && l.uddoog_order_no) vcByOrderNo[String(l.uddoog_order_no)] = n;
       }
     }
-    return { ok: true, data: { ...data, vcByOrderNo } };
+    return { ok: true, data: { ...data, vcByOrderNo, sales } };
   } catch (e) {
     return { ok: false, message: errMsg(e) };
   }

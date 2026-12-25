@@ -6,7 +6,7 @@ export const AUDITOR_MODEL = '@cf/openai/gpt-oss-120b';
 const GEMINI = 'https://generativelanguage.googleapis.com/v1beta';
 
 export class ProviderError extends Error {
-  constructor(message: string, public status: number | null = null) {
+  constructor(message: string, public status: number | null = null, public retryMs = 0, public daily = false) {
     super(message);
   }
 }
@@ -17,7 +17,12 @@ async function call(url: string, init: RequestInit, timeoutMs: number, who: stri
   try {
     const res = await fetch(url, { ...init, cache: 'no-store', signal: ctrl.signal });
     const text = await res.text();
-    if (!res.ok) throw new ProviderError(`${who} HTTP ${res.status}: ${text.slice(0, 160)}`, res.status);
+    if (!res.ok) {
+      // সীমা শেষ হলে Google জানায় এটা মিনিটের নাকি সারা দিনের, আর কতক্ষণ পরে আবার চেষ্টা করা যাবে
+      const daily = res.status === 429 && /PerDay/i.test(text);
+      const delay = res.status === 429 ? Number(text.match(/"retryDelay"\s*:\s*"(\d+)/)?.[1] || 0) * 1000 : 0;
+      throw new ProviderError(`${who} HTTP ${res.status}: ${text.slice(0, 160)}`, res.status, delay, daily);
+    }
     return JSON.parse(text) as Record<string, unknown>;
   } catch (e) {
     if (e instanceof ProviderError) throw e;

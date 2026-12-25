@@ -69,7 +69,7 @@ export default function BkashPageClient() {
   }, [data, page]);
 
   useEffect(() => {
-    if (error && !data) showToastRef.current('❌ বিকাশ লেনদেন লোড ব্যর্থ হয়েছে');
+    if (error && !data) showToastRef.current('❌ লেনদেন লোড ব্যর্থ হয়েছে');
   }, [error, data]);
 
   function selectFilter(f: BkashFilter) {

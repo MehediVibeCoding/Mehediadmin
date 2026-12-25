@@ -24,7 +24,7 @@ export default function TodoCard({ actions }: { actions: DashboardActionCounts }
     {
       key: 'adv',
       label: 'অ্যাডভান্স যাচাই বাকি',
-      hint: 'বিকাশ পেমেন্ট মিলিয়ে নিন',
+      hint: 'পেমেন্ট মিলিয়ে নিন',
       count: actions.unverifiedAdvance,
       href: '/orders?status=pending',
       chip: 'bg-brand-light/15 text-brand-light',
@@ -38,7 +38,7 @@ export default function TodoCard({ actions }: { actions: DashboardActionCounts }
     },
     {
       key: 'bkash',
-      label: 'অব্যবহৃত বিকাশ SMS',
+      label: 'অব্যবহৃত পেমেন্ট SMS',
       hint: 'গত ৭ দিনে কোনো অর্ডারে মেলেনি',
       count: actions.unusedBkash,
       href: '/bkash-transactions',

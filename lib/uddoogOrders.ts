@@ -257,16 +257,18 @@ export async function setManualUddoogOrderNo(orderId: string, orderNo: string): 
       { onConflict: 'order_id' }
     );
   if (error) return { ok: false, message: error.message };
-  await supabase.from('orders').update({ delivery_ref: no }).eq('id', orderId);
+  // শুধু অ্যাডমিনের হিসাব রাখার জোড়া: অর্ডার বা ইনভয়েসে কিছু বদলায় না
   return { ok: true };
 }
 
 /** জোড়া খুলে দেওয়া (ভুল নম্বর বা ভুলে পাঠানো লিংক সরাতে) — Uddoog-এ থাকা অর্ডার বাতিল করে না */
 export async function clearUddoogOrderLink(orderId: string): Promise<{ ok: boolean; message?: string }> {
   const supabase = createServiceRoleClient();
+  const { data: link } = await supabase.from(OLINKS).select('uddoog_order_no').eq('order_id', orderId).maybeSingle();
   const { error } = await supabase.from(OLINKS).delete().eq('order_id', orderId);
   if (error) return { ok: false, message: error.message };
-  await supabase.from('orders').update({ delivery_ref: null }).eq('id', orderId);
+  // আগের নিয়মে বসা Uddoog নম্বরই শুধু সরে; নিজে লেখা ডেলিভারি রেফারেন্স থাকে
+  if (link?.uddoog_order_no) await supabase.from('orders').update({ delivery_ref: null }).eq('id', orderId).eq('delivery_ref', link.uddoog_order_no);
   return { ok: true };
 }
 

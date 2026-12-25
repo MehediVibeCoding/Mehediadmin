@@ -29,7 +29,7 @@ export default function InsightCarousel({
   insights: DashboardInsights;
 }) {
   const slides: { key: string; label: string; node: React.ReactNode }[] = [
-    { key: 'bkash', label: 'বিকাশ হিসাব', node: <BkashCard /> },
+    { key: 'bkash', label: 'পেমেন্ট হিসাব', node: <BkashCard /> },
     { key: 'status', label: 'অর্ডার অবস্থা', node: <OrderStatusDonut stats={stats} /> },
     { key: 'visitors', label: 'ভিজিটর ট্র্যাকিং', node: <VisitorsCard /> },
     { key: 'funnel', label: 'কনভার্শন ফানেল', node: <FunnelCard /> },
@@ -175,7 +175,7 @@ export default function InsightCarousel({
     <section aria-roledescription="carousel" aria-label="ড্যাশবোর্ড ইনসাইট" className="flex h-full min-w-0 flex-col">
       {/* ডেস্কটপে সোয়াইপ নেই — সব কার্ড দুই কলামে সাজানো; তাই একটা সেকশন হেডিং */}
       <div className="hidden lg:block">
-        <SectionHeading hint="বিকাশ, অর্ডার, ভিজিটর ও বিক্রির সব হিসাব এক নজরে">বিশ্লেষণ</SectionHeading>
+        <SectionHeading hint="পেমেন্ট, অর্ডার, ভিজিটর ও বিক্রির সব হিসাব এক নজরে">বিশ্লেষণ</SectionHeading>
       </div>
       <div
         ref={trackRef}

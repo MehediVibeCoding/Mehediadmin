@@ -86,7 +86,7 @@ function linkFields(input: HeroCardInput): Pick<HeroCard, 'linkType' | 'productI
 export async function getHeroProductOptions(): Promise<HeroProductOption[]> {
   await requireAdmin();
   const supabase = createServiceRoleClient();
-  const { data } = await supabase.from('custom_products').select('id, name, cat, imgs').order('id', { ascending: false });
+  const { data } = await supabase.from('custom_products').select('id, name, cat, imgs').eq('is_hidden', false).order('id', { ascending: false });
   return (data || []).map((p) => {
     const first = Array.isArray(p.imgs) ? String(p.imgs[0] || '') : '';
     return { id: p.id as number, name: String(p.name || ''), cat: String(p.cat || ''), img: first.startsWith('http') ? first : '' };

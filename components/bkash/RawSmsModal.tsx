@@ -46,14 +46,14 @@ export default function RawSmsModal({ payment, onClose }: Props) {
       onClick={(e) => e.target === e.currentTarget && onClose()}
       role="dialog"
       aria-modal="true"
-      aria-label="বিকাশ মেসেজ"
+      aria-label="আসল পেমেন্ট মেসেজ"
     >
       <div className="animate-sheet-up flex max-h-[90dvh] w-full max-w-[460px] flex-col overflow-hidden rounded-t-[30px] bg-white shadow-[0_-12px_50px_rgba(26,26,26,0.22)] md:rounded-[28px] md:shadow-[0_24px_70px_rgba(26,26,26,0.28)]">
         <div className="shrink-0 border-b border-brand-light/20 bg-gradient-to-b from-brand-light/[0.12] to-white px-5 pb-4 pt-2.5 md:pt-5">
           <div className="mx-auto mb-3 h-1.5 w-11 rounded-full bg-brand-light/30 md:hidden" />
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
-              <div className="font-body text-[11px] font-extrabold uppercase tracking-[0.14em] text-brand-light">আসল বিকাশ মেসেজ</div>
+              <div className="font-body text-[11px] font-extrabold uppercase tracking-[0.14em] text-brand-light">আসল {payment.provider === 'nagad' ? 'নগদ' : 'বিকাশ'} মেসেজ</div>
               <div className="mt-1 truncate font-body text-[22px] font-black leading-none tracking-tight text-ink">
                 {payment.trx_id || '—'}
               </div>

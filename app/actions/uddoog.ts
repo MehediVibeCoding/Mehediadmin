@@ -1,17 +1,11 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { after } from 'next/server';
 import { requireAdmin } from '@/lib/auth-guard';
 import { createServiceRoleClient } from '@/lib/supabase/server';
 import { fetchAllRows } from '@/lib/fetchAllRows';
 import { sanitizeInput, sanitizeInputArray } from '@/lib/security';
 import { guessCategory, parseUddoogDescription, UDDOOG_DEFAULT_WARRANTY } from '@/lib/uddoogContent';
-import { uploadToR2 } from '@/lib/r2';
-import { validateImageUpload, MAX_UPLOAD_BYTES } from '@/lib/uploadValidation';
-import { invalidateProductsData } from '@/lib/adminCache';
-import { revalidateVangcurCatalog } from '@/lib/revalidateVangcurCatalog';
-import { getAiConfig } from '@/lib/aiContent/pipeline';
 import { getCategories } from '@/app/actions/categories';
 import { computeSitePrice } from '@/lib/uddoogPricing';
 import {
@@ -36,8 +30,6 @@ import {
 const CATALOG = 'uddoog_catalog';
 const LINKS = 'uddoog_product_links';
 const SORT_ORDER_GAP = 1000;
-// R2-তে Uddoog-ইমপোর্ট ছবির ফোল্ডার (URL-এ Uddoog শব্দটা আসে না)। বদলাতে চাইলে env UDDOOG_IMAGE_PREFIX বা এই মান।
-const IMAGE_PREFIX = (process.env.UDDOOG_IMAGE_PREFIX || 'product').replace(/[^a-z0-9_-]/gi, '') || 'product';
 
 export interface ActionResult<T = undefined> {
   ok: boolean;
@@ -198,10 +190,14 @@ export async function saveUddoogStockBuffer(value: number): Promise<ActionResult
 }
 
 // ══════════════ মেলান ══════════════
-export async function getUddoogMatchSuggestions(): Promise<ActionResult<MatchSuggestion[]>> {
+const DISMISSED_KEY = 'match_dismissed';
+
+export async function getUddoogMatchSuggestions(): Promise<ActionResult<(MatchSuggestion & { dismissed: boolean })[]>> {
   await requireAdmin();
   try {
-    return { ok: true, data: await buildMatchSuggestions() };
+    const [list, dismissed] = await Promise.all([buildMatchSuggestions(), getUddoogSetting<number[]>(DISMISSED_KEY, [])]);
+    const out = new Set(dismissed.map(Number));
+    return { ok: true, data: list.map((s) => ({ ...s, dismissed: out.has(s.local.id) })) };
   } catch (e) {
     return { ok: false, message: errMsg(e) };
   }
@@ -243,6 +239,21 @@ export async function searchUddoogCatalog(query: string): Promise<ActionResult<C
         stock: c.stock,
       }));
     return { ok: true, data: hits };
+  } catch (e) {
+    return { ok: false, message: errMsg(e) };
+  }
+}
+
+/** জোড়ার তালিকা থেকে সরানো বা ফিরিয়ে আনা। প্রোডাক্ট নিজে মোছে না। */
+export async function setUddoogMatchDismissed(localId: number, dismissed: boolean): Promise<ActionResult> {
+  await requireAdmin();
+  if (!Number.isInteger(localId) || localId <= 0) return { ok: false, message: 'ভুল ইনপুট' };
+  try {
+    const list = new Set((await getUddoogSetting<number[]>(DISMISSED_KEY, [])).map(Number));
+    if (dismissed) list.add(localId);
+    else list.delete(localId);
+    await setUddoogSetting(DISMISSED_KEY, Array.from(list));
+    return { ok: true };
   } catch (e) {
     return { ok: false, message: errMsg(e) };
   }
@@ -420,193 +431,114 @@ export async function listUddoogImportable(params: { search?: string; page?: num
   }
 }
 
-// ছবি নামানো — শুধু https, ৮ MB সীমা, ১২ সেকেন্ড টাইমআউট; ধরন magic bytes দেখে ঠিক করা হয়
-// ব্যর্থ হলে কারণও ফেরত দেয় (ইমপোর্টের হলুদ বক্সে দেখানোর জন্য) — কোনো গোপন তথ্য কারণে থাকে না।
-// ব্রাউজারের মতো User-Agent/Referer পাঠানো হয়, কারণ হোস্টিং অনেক সময় সার্ভার-টু-সার্ভার অনুরোধ আটকে দেয়।
-async function downloadAsImageFile(url: string, fileName: string): Promise<{ file: File | null; reason?: string }> {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 12000);
-  try {
-    const res = await fetch(url, {
-      signal: ctrl.signal,
-      cache: 'no-store',
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
-        Accept: 'image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8,*/*;q=0.5',
-        Referer: 'https://dropshop.com.bd/',
-      },
-    });
-    if (!res.ok) return { file: null, reason: `ডাউনলোড HTTP ${res.status}` };
-    const buf = new Uint8Array(await res.arrayBuffer());
-    if (buf.length === 0) return { file: null, reason: 'ছবির ফাইল খালি' };
-    if (buf.length > MAX_UPLOAD_BYTES) return { file: null, reason: 'ছবি অনেক বড়' };
-    let type = '';
-    if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) type = 'image/jpeg';
-    else if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) type = 'image/png';
-    else if (buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46 && buf[8] === 0x57 && buf[9] === 0x45 && buf[10] === 0x42 && buf[11] === 0x50) type = 'image/webp';
-    if (!type) return { file: null, reason: 'ছবির ধরন jpg/png/webp নয়' };
-    return { file: new File([buf], fileName, { type }) };
-  } catch (e) {
-    const aborted = e instanceof Error && e.name === 'AbortError';
-    return { file: null, reason: aborted ? 'ডাউনলোড টাইমআউট' : 'ডাউনলোডে সংযোগ ব্যর্থ' };
-  } finally {
-    clearTimeout(timer);
-  }
-}
+export interface QueueResult { queued: number; skipped: { name: string; reason: string }[] }
 
-export type ImportStatus = 'imported' | 'already' | 'duplicate' | 'image_failed' | 'error';
-export interface ImportOneResult {
-  status: ImportStatus;
-  message?: string;
-  localId?: number;
-}
-
-export async function importUddoogProduct(uddoogProductId: string, categoryId: string): Promise<ImportOneResult> {
+/**
+ * Uddoog তালিকা থেকে বাছাই → সরাসরি AI লেখার লাইনে। প্রোডাক্টের সারি লুকানো অবস্থায় তৈরি হয়:
+ * অনুমোদন দিয়ে প্রকাশ না করা পর্যন্ত সাইট, সার্চ, সাইটম্যাপ বা মূল প্রোডাক্ট তালিকায় আসে না।
+ * ছবি এখানে আনা হয় না (লেখার সময় আসে), তাই বাছাই সাথে সাথে শেষ হয়।
+ */
+export async function queueUddoogProducts(uddoogIds: string[], categoryId: string): Promise<ActionResult<QueueResult>> {
   await requireAdmin();
+  const ids = Array.from(new Set((uddoogIds || []).filter((x) => typeof x === 'string' && x))).slice(0, 25);
+  if (!ids.length) return { ok: false, message: 'কিছু বাছাই করা হয়নি' };
   try {
     const supabase = createServiceRoleClient();
     const categories = await getCategories();
     const autoCat = categoryId === 'auto';
-    if (!autoCat && !categories.find((c) => c.id === categoryId)) return { status: 'error', message: 'ক্যাটাগরি বাছাই করুন' };
+    if (!autoCat && !categories.find((c) => c.id === categoryId)) return { ok: false, message: 'ক্যাটাগরি বাছাই করুন' };
 
-    const { data: cat } = await supabase.from(CATALOG).select('*').eq('uddoog_product_id', uddoogProductId).maybeSingle();
-    if (!cat || cat.removed) return { status: 'error', message: 'Uddoog প্রোডাক্ট পাওয়া যায়নি বা তালিকা থেকে সরে গেছে' };
+    const [{ data: cats, error: catErr }, { data: links }, profitSetting, buffer, { data: maxRow }] = await Promise.all([
+      supabase.from(CATALOG).select('*').in('uddoog_product_id', ids),
+      supabase.from(LINKS).select('uddoog_product_id').in('uddoog_product_id', ids),
+      getUddoogSetting<number>('import_profit', 200),
+      getStockBuffer(),
+      supabase.from('custom_products').select('sort_order').order('sort_order', { ascending: false }).limit(1).maybeSingle(),
+    ]);
+    if (catErr) return { ok: false, message: catErr.message };
+    const linked = new Set((links || []).map((l) => l.uddoog_product_id as string));
+    let sort = Number(maxRow?.sort_order) || 0;
+    const out: QueueResult = { queued: 0, skipped: [] };
 
-    const { data: existingLink } = await supabase.from(LINKS).select('local_product_id').eq('uddoog_product_id', uddoogProductId).maybeSingle();
-    if (existingLink) return { status: 'already', localId: Number(existingLink.local_product_id) };
+    for (const id of ids) {
+      const cat = (cats || []).find((c) => c.uddoog_product_id === id);
+      const name = sanitizeInput(String(cat?.name || '')).trim();
+      const skip = (reason: string) => out.skipped.push({ name: name || id, reason });
+      if (!cat || cat.removed || !name) { skip('Uddoog তালিকায় নেই'); continue; }
+      if (linked.has(id)) { skip('আগেই নেওয়া হয়েছে'); continue; }
+      const category = autoCat ? guessCategory(name, categories.map((c) => c.id)) : categoryId;
+      if (!category) { skip('নাম দেখে ক্যাটাগরি বোঝা যায়নি, নিজে বাছাই করুন'); continue; }
+      const escaped = name.toLowerCase().replace(/[%_]/g, (m) => '\\' + m);
+      const { data: dup } = await supabase.from('custom_products').select('id').ilike('name', escaped).limit(1);
+      if (dup && dup.length) { skip('একই নামের প্রোডাক্ট আছে, "জোড়া" অংশে জুড়ে দিন'); continue; }
+      const price = computeSitePrice({
+        basePrice: cat.base_price === null ? null : Number(cat.base_price),
+        minPrice: cat.min_price === null ? null : Number(cat.min_price),
+        maxPrice: cat.max_price === null ? null : Number(cat.max_price),
+        sellingPrice: cat.selling_price === null ? null : Number(cat.selling_price),
+        profit: Number(profitSetting),
+      });
+      if (!price) { skip('Uddoog-এ দাম নেই'); continue; }
 
-    const name = sanitizeInput(String(cat.name || '')).trim();
-    if (!name) return { status: 'error', message: 'নাম নেই' };
-    if (autoCat) {
-      const guess = guessCategory(name, categories.map((c) => c.id));
-      if (!guess) return { status: 'error', message: 'নাম দেখে ক্যাটাগরি বোঝা যায়নি — নিজে ক্যাটাগরি বাছাই করে ইমপোর্ট করুন' };
-      categoryId = guess;
+      const stock = effectiveStock({ stock: cat.stock, status: cat.status, removed: false }, buffer) ?? 0;
+      const content = parseUddoogDescription(String(cat.description || ''));
+      sort += SORT_ORDER_GAP;
+      const { data: created, error } = await supabase
+        .from('custom_products')
+        .insert([{
+          is_hidden: true,
+          name,
+          name_bn: '',
+          price: price.price,
+          old: price.price,
+          cat: category,
+          cats: [category],
+          stock,
+          warranty: UDDOOG_DEFAULT_WARRANTY,
+          imgs: ['📦'],
+          img_alts: [],
+          specs: Object.fromEntries(Object.entries(content.specs).map(([k, v]) => [sanitizeInput(k), sanitizeInput(v)])),
+          desc_text: sanitizeInput(content.desc),
+          features: sanitizeInputArray(content.features),
+          quick_specs_text: sanitizeInput(content.quickSpecs) || null,
+          packaging_content: sanitizeInput(content.packaging) || null,
+          badge: '',
+          rating: 4.5,
+          faqs: [],
+          power_info: null,
+          info_boxes: [],
+          brand: cat.brand ? sanitizeInput(String(cat.brand)) : null,
+          sort_order: sort,
+        }])
+        .select('id')
+        .single();
+      if (error || !created) { skip(error?.message || 'সেভ ব্যর্থ'); continue; }
+
+      await supabase.from('product_costs').upsert({ product_id: created.id, unit_profit: price.unitProfit }, { onConflict: 'product_id' });
+      const { error: linkErr } = await supabase.from(LINKS).insert({
+        local_product_id: created.id,
+        uddoog_product_id: id,
+        origin: 'imported',
+        last_uddoog_stock: cat.stock,
+        last_site_stock: stock,
+        last_synced_at: new Date().toISOString(),
+      });
+      const { error: jobErr } = linkErr
+        ? { error: linkErr }
+        : await supabase.from('uddoog_ai_jobs').upsert({ product_id: created.id, status: 'queued' }, { onConflict: 'product_id' });
+      if (jobErr) {
+        await supabase.from(LINKS).delete().eq('local_product_id', created.id);
+        await supabase.from('custom_products').delete().eq('id', created.id);
+        skip('লাইনে নেওয়া যায়নি: ' + jobErr.message);
+        continue;
+      }
+      out.queued++;
     }
-    const escaped = name.toLowerCase().replace(/[%_]/g, (m) => '\\' + m);
-    const { data: dup } = await supabase.from('custom_products').select('id').ilike('name', escaped).limit(1);
-    if (dup && dup.length) {
-      return { status: 'duplicate', message: 'একই নামের প্রোডাক্ট আগে থেকেই আছে — "মেলান" ট্যাবে জুড়ে দিন', localId: Number(dup[0].id) };
-    }
-
-    const profitSetting = await getUddoogSetting<number>('import_profit', 200);
-    const priceResult = computeSitePrice({
-      basePrice: cat.base_price === null ? null : Number(cat.base_price),
-      minPrice: cat.min_price === null ? null : Number(cat.min_price),
-      maxPrice: cat.max_price === null ? null : Number(cat.max_price),
-      sellingPrice: cat.selling_price === null ? null : Number(cat.selling_price),
-      profit: Number(profitSetting),
-    });
-    if (!priceResult) return { status: 'error', message: 'Uddoog-এ দাম পাওয়া যায়নি' };
-    const price = priceResult.price;
-
-    // ছবি: থাম্বনেইল আগে, তারপর গ্যালারি (সর্বোচ্চ ৬টা, ডুপ্লিকেট বাদ) → R2-তে আলাদা ফোল্ডার (IMAGE_PREFIX)
-    const rawUrls: string[] = [];
-    if (typeof cat.thumbnail === 'string') rawUrls.push(cat.thumbnail);
-    if (Array.isArray(cat.gallery)) for (const g of cat.gallery as unknown[]) if (typeof g === 'string') rawUrls.push(g);
-    const urls: string[] = [];
-    for (const r of rawUrls) {
-      const full = resolveUddoogAssetUrl(r);
-      if (full && !urls.includes(full)) urls.push(full);
-    }
-    const wanted = urls.slice(0, 6);
-    const failReasons: string[] = [];
-    const uploaded = await Promise.all(
-      wanted.map(async (u, i) => {
-        const dl = await downloadAsImageFile(u, `img-${i}`);
-        if (!dl.file) {
-          failReasons.push(dl.reason || 'ডাউনলোড ব্যর্থ');
-          return null;
-        }
-        const v = await validateImageUpload(dl.file);
-        if (!v.ok || !v.ext) {
-          failReasons.push('ছবি যাচাই ব্যর্থ');
-          return null;
-        }
-        const r = await uploadToR2(dl.file, IMAGE_PREFIX, v.ext, name);
-        if (!(r.ok && r.url)) {
-          failReasons.push('R2 আপলোড ব্যর্থ' + (r.message ? ` (${String(r.message).slice(0, 120)})` : ''));
-          return null;
-        }
-        return r.url;
-      })
-    );
-    const imgs = uploaded.filter((u): u is string => Boolean(u));
-    if (wanted.length > 0 && imgs.length === 0) {
-      const why = Array.from(new Set(failReasons)).slice(0, 3).join('; ');
-      return { status: 'image_failed', message: 'ছবি আনা/আপলোড করা যায়নি' + (why ? ` — কারণ: ${why}` : ' — পরে আবার চেষ্টা করুন') };
-    }
-
-    const { data: maxRow } = await supabase.from('custom_products').select('sort_order').order('sort_order', { ascending: false }).limit(1).maybeSingle();
-    const nextSort = (Number(maxRow?.sort_order) || 0) + SORT_ORDER_GAP;
-    const buffer = await getStockBuffer();
-    const stock = effectiveStock({ stock: cat.stock, status: cat.status, removed: false }, buffer) ?? 0;
-    const content = parseUddoogDescription(String(cat.description || ''));
-
-    const { data: created, error } = await supabase
-      .from('custom_products')
-      .insert([{
-        name,
-        name_bn: '',
-        price,
-        old: price,
-        cat: categoryId,
-        cats: [categoryId],
-        stock,
-        warranty: UDDOOG_DEFAULT_WARRANTY,
-        imgs: imgs.length ? imgs : ['📦'],
-        img_alts: imgs.length ? imgs.map(() => name) : [],
-        specs: Object.fromEntries(Object.entries(content.specs).map(([k, v]) => [sanitizeInput(k), sanitizeInput(v)])),
-        desc_text: sanitizeInput(content.desc),
-        features: sanitizeInputArray(content.features),
-        quick_specs_text: sanitizeInput(content.quickSpecs) || null,
-        packaging_content: sanitizeInput(content.packaging) || null,
-        badge: '',
-        rating: 4.5,
-        faqs: [],
-        power_info: null,
-        info_boxes: [],
-        brand: cat.brand ? sanitizeInput(String(cat.brand)) : null,
-        sort_order: nextSort,
-      }])
-      .select('id')
-      .single();
-    if (error || !created) return { status: 'error', message: error?.message || 'প্রোডাক্ট সেভ ব্যর্থ' };
-
-    const unitProfit = priceResult.unitProfit;
-    await supabase.from('product_costs').upsert({ product_id: created.id, unit_profit: unitProfit }, { onConflict: 'product_id' });
-
-    const { error: linkErr } = await supabase.from(LINKS).insert({
-      local_product_id: created.id,
-      uddoog_product_id: uddoogProductId,
-      origin: 'imported',
-      last_uddoog_stock: cat.stock,
-      last_site_stock: stock,
-      last_synced_at: new Date().toISOString(),
-    });
-    if (linkErr) {
-      await supabase.from('custom_products').delete().eq('id', created.id);
-      return { status: 'error', message: 'লিংক সেভ ব্যর্থ: ' + linkErr.message };
-    }
-    // AI লেখকের সুইচ চালু থাকলে নতুন প্রোডাক্ট সাথে সাথে লাইনে যায় (ব্যর্থ হলেও ইমপোর্ট আটকায় না)
-    if ((await getAiConfig()).autoEnqueue) {
-      await supabase.from('uddoog_ai_jobs').upsert({ product_id: created.id, status: 'queued' }, { onConflict: 'product_id' });
-    }
-    return { status: 'imported', localId: Number(created.id) };
+    revalidatePath('/uddoog');
+    return { ok: true, data: out };
   } catch (e) {
-    return { status: 'error', message: errMsg(e) };
+    return { ok: false, message: errMsg(e) };
   }
-}
-
-/** ইমপোর্টের লুপ শেষে একবার — লাইভ সাইটের ক্যশ একসাথে রিফ্রেশ (প্রতি প্রোডাক্টে আলাদা নয়) */
-export async function finishUddoogImport(): Promise<ActionResult> {
-  await requireAdmin();
-  revalidatePath('/products');
-  revalidatePath('/uddoog');
-  invalidateProductsData();
-  after(() => {
-    revalidateVangcurCatalog();
-  });
-  return { ok: true };
 }
 
 export async function getUddoogCategoryOptions(): Promise<{ id: string; name: string }[]> {
