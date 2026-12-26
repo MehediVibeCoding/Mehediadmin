@@ -1,0 +1,29 @@
+name: apply-patch
+on:
+  push:
+    branches: ['patch/**']
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Apply patch on top of main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          PATCH=$(ls *.patch 2>/dev/null | head -n1 || true)
+          if [ -z "$PATCH" ]; then echo "no patch file"; exit 0; fi
+          cp "$PATCH" /tmp/change.patch
+          TARGET="feat/${GITHUB_REF_NAME#patch/}"
+          git config user.name "patch-bot"
+          git config user.email "patch-bot@users.noreply.github.com"
+          git checkout -B "$TARGET" origin/main
+          git am --3way /tmp/change.patch
+          git push --force origin "$TARGET"
+          gh pr create --base main --head "$TARGET" --fill || echo "PR not opened, use Compare and pull request"
