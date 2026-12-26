@@ -3,7 +3,7 @@ import { createHash } from 'crypto';
 import { createServiceRoleClient } from '@/lib/supabase/server';
 import { getUddoogSetting, setUddoogSetting } from '@/lib/uddoogSync';
 import { ensureProductImages } from '@/lib/uddoogImages';
-import { getCategories } from '@/app/actions/categories';
+import { loadCategories } from '@/lib/categoriesData';
 import { checkDraft, normalizeDraft, oldPrice } from './checks';
 import {
   ProviderError, auditorJson, geminiJson, getAuditors, getGeminiKeys, listGeminiModels, pickModels, tavilyResearch, type AuditorEntry, type GeminiImagePart, type GeminiKeyEntry,
@@ -185,7 +185,7 @@ async function writeStep(
   // বাছাইয়ের সময় ছবি আনা হয় না; লেখার আগে এখানে আসে (না পারলে প্রকাশের সময় আবার চেষ্টা হয়)
   await ensureProductImages(job.product_id).catch(() => false);
 
-  const availableCats = await getCategories();
+  const availableCats = await loadCategories();
   const validCatIds = availableCats.filter((c) => c.id !== 'all').map((c) => c.id);
   const catListPrompt = availableCats
     .filter((c) => c.id !== 'all')

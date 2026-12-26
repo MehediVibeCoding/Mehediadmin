@@ -8,42 +8,18 @@ import { requireAdmin } from '@/lib/auth-guard';
 import { DEFAULT_CATEGORIES, type CategoryOption } from '@/lib/constants/categories';
 import { sanitizeIcon } from '@/lib/sanitizeIcon';
 import { sanitizeInput } from '@/lib/security';
+import { CATEGORIES_SETTING_KEY, loadCategories } from '@/lib/categoriesData';
 
-const SETTING_KEY = 'vc_categories';
+const SETTING_KEY = CATEGORIES_SETTING_KEY;
 
 // অডিট §২.১: আইকন ডাটাবেজে লেখার আগে সার্ভারেই স্যানিটাইজ + দৈর্ঘ্য সীমা
 function cleanIcon(raw: string | undefined): string {
   return sanitizeIcon(raw) || '📦';
 }
 
-// legacy getCats()-এর সমতুল্য — কোনো আলাদা "categories" টেবিল নেই, বরং
-// store_settings key 'vc_categories'-এ owner-এর সেভ করা কাস্টম লিস্ট (JSON
-// array) থাকলে সেটাই authority, না থাকলে DEFAULT_CATEGORIES fallback।
 export async function getCategories(): Promise<CategoryOption[]> {
   await requireAdmin();
-  const supabase = createServiceRoleClient();
-  const { data, error } = await supabase
-    .from('store_settings')
-    .select('setting_value')
-    .eq('setting_key', SETTING_KEY)
-    .maybeSingle();
-
-  if (error || !data?.setting_value) return DEFAULT_CATEGORIES;
-
-  try {
-    const raw = data.setting_value;
-    const parsed: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    if (Array.isArray(parsed) && parsed.length) {
-      return parsed.map((s: Partial<CategoryOption>) => ({
-        id: s.id || '',
-        name: s.name || s.id || '',
-        icon: s.icon || '📦',
-      }));
-    }
-  } catch {
-    // parse ব্যর্থ হলে fallback-এই থাকো
-  }
-  return DEFAULT_CATEGORIES;
+  return loadCategories();
 }
 
 // legacy saveCats() — products.ts-এর writeOrder()-এর মতোই upsert, fallback delete+insert
