@@ -10,7 +10,7 @@ import 'server-only';
 // এখনো না বসানো থাকলে) verify স্কিপ করে true ফেরত দেয় — ঠিক Vangcur-এর
 // ENV_VARIABLES.md-তে ডকুমেন্টেড আচরণের মতোই ("কী কনফিগার করা না থাকলে
 // লগইন স্বাভাবিকভাবে কাজ করবে")। কী বসানোর সাথে সাথেই এটা বাধ্যতামূলক হয়ে যাবে।
-export async function verifyTurnstileServer(token: string): Promise<boolean> {
+export async function verifyTurnstileServer(token: string, remoteIp?: string): Promise<boolean> {
   const secret = process.env.TURNSTILE_SECRET_KEY;
   if (!secret) {
     return true;
@@ -24,6 +24,7 @@ export async function verifyTurnstileServer(token: string): Promise<boolean> {
     const form = new URLSearchParams();
     form.append('secret', secret);
     form.append('response', token);
+    if (remoteIp && remoteIp !== '127.0.0.1') form.append('remoteip', remoteIp);
 
     const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
       method: 'POST',

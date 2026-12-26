@@ -5,6 +5,7 @@ import { createServiceRoleClient } from '@/lib/supabase/server';
 import { requireAdmin } from '@/lib/auth-guard';
 import { ALLOWED_IMAGE_MIME, verifyImageMagicBytes, MAGIC_BYTE_MISMATCH_MESSAGE } from '@/lib/uploadValidation';
 import { uploadToR2 } from '@/lib/r2';
+import { isValidPositiveIntId, sanitizeSafeUrl } from '@/lib/security';
 import type { Review } from '@/types';
 
 const TABLE = 'customer_reviews';
@@ -35,8 +36,8 @@ export interface ReviewActionResult {
 // legacy saveReview()-এর "নতুন" শাখা (insert)
 export async function addReview(imageUrl: string, altText?: string): Promise<ReviewActionResult> {
   await requireAdmin();
-  const image_url = imageUrl.trim();
-  if (!image_url) return { ok: false, message: '❌ ছবির URL বা ফাইল দিন' };
+  const image_url = sanitizeSafeUrl(imageUrl);
+  if (!image_url) return { ok: false, message: '❌ সঠিক ছবির URL দিন (https:// অথবা আপলোড করুন)' };
 
   const supabase = createServiceRoleClient();
   const { error } = await supabase.from(TABLE).insert({ image_url, alt_text: cleanAlt(altText) });
@@ -49,8 +50,9 @@ export async function addReview(imageUrl: string, altText?: string): Promise<Rev
 // legacy saveReview()-এর "এডিট" শাখা (update)
 export async function updateReview(id: number, imageUrl: string, altText?: string): Promise<ReviewActionResult> {
   await requireAdmin();
-  const image_url = imageUrl.trim();
-  if (!image_url) return { ok: false, message: '❌ ছবির URL বা ফাইল দিন' };
+  if (!isValidPositiveIntId(id)) return { ok: false, message: '❌ রিভিউর আইডি সঠিক নয়' };
+  const image_url = sanitizeSafeUrl(imageUrl);
+  if (!image_url) return { ok: false, message: '❌ সঠিক ছবির URL দিন (https:// অথবা আপলোড করুন)' };
 
   const supabase = createServiceRoleClient();
   const { error } = await supabase.from(TABLE).update({ image_url, alt_text: cleanAlt(altText) }).eq('id', id);
@@ -63,6 +65,7 @@ export async function updateReview(id: number, imageUrl: string, altText?: strin
 // legacy deleteReview()
 export async function deleteReview(id: number): Promise<ReviewActionResult> {
   await requireAdmin();
+  if (!isValidPositiveIntId(id)) return { ok: false, message: '❌ রিভিউর আইডি সঠিক নয়' };
   const supabase = createServiceRoleClient();
   const { error } = await supabase.from(TABLE).delete().eq('id', id);
   if (error) return { ok: false, message: '❌ মুছতে সমস্যা: ' + error.message };
@@ -75,6 +78,7 @@ export async function deleteReview(id: number): Promise<ReviewActionResult> {
 // স্টোরফ্রন্টে সাথে সাথে লুকিয়ে যাবে, মোছার দরকার নেই
 export async function toggleReviewActive(id: number, isActive: boolean): Promise<ReviewActionResult> {
   await requireAdmin();
+  if (!isValidPositiveIntId(id)) return { ok: false, message: '❌ রিভিউর আইডি সঠিক নয়' };
   const supabase = createServiceRoleClient();
   const { error } = await supabase.from(TABLE).update({ is_active: isActive }).eq('id', id);
   if (error) return { ok: false, message: '❌ সমস্যা হয়েছে: ' + error.message };

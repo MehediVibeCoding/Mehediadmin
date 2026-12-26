@@ -4,7 +4,7 @@ import { revalidatePath } from 'next/cache';
 import { after } from 'next/server';
 import { revalidateVangcurCatalog } from '@/lib/revalidateVangcurCatalog';
 import { createServiceRoleClient } from '@/lib/supabase/server';
-import { sanitizeInput } from '@/lib/security';
+import { isValidPositiveIntId, sanitizeInput, sanitizeSafeUrl } from '@/lib/security';
 import { requireAdmin } from '@/lib/auth-guard';
 import type { OfferConfig, OfferActiveModel } from '@/types';
 
@@ -53,13 +53,10 @@ async function persistOfferConfig(cfg: OfferConfig): Promise<void> {
   const { error: upsertError } = await supabase
     .from('store_settings')
     .upsert({ setting_key: SETTING_KEY, setting_value: JSON.stringify(cfg) }, { onConflict: 'setting_key' });
-  if (upsertError) {
-    await supabase.from('store_settings').delete().eq('setting_key', SETTING_KEY);
-    await supabase.from('store_settings').insert({ setting_key: SETTING_KEY, setting_value: JSON.stringify(cfg) });
-  }
+  if (upsertError) throw new Error('অফার সেভ ব্যর্থ: ' + upsertError.message);
   revalidatePath('/offers-mgmt');
   // 🔒 A4 ফিক্স — ব্যাকগ্রাউন্ডে পাঠানো হচ্ছে, সেভ বাটন অকারণে কয়েক সেকেন্ড আটকে থাকবে না
-  after(() => { revalidateVangcurCatalog(); });
+  after(async () => { await revalidateVangcurCatalog(); });
 }
 
 export interface OfferActionResult {
@@ -82,12 +79,14 @@ export async function toggleActiveModel(
 // legacy saveOfferModel() — মডেল অনুযায়ী ভিন্ন ফিল্ড সেভ হয়, active_model অপরিবর্তিত থাকে
 export async function saveOfferModel1(input: Omit<OfferConfig['model1'], never>): Promise<OfferActionResult> {
   await requireAdmin();
+  const btn_url = input.btn_url.trim() ? sanitizeSafeUrl(input.btn_url, { allowHttp: true }) : '';
+  if (input.btn_url.trim() && !btn_url) return { ok: false, message: '⚠️ বাটন লিংক সঠিক নয়' };
   const cfg = await getOfferConfig();
   cfg.model1 = {
     title: sanitizeInput(input.title),
     body: sanitizeInput(input.body),
     btn_text: sanitizeInput(input.btn_text),
-    btn_url: sanitizeInput(input.btn_url),
+    btn_url,
   };
   await persistOfferConfig(cfg);
   return { ok: true };
@@ -95,10 +94,14 @@ export async function saveOfferModel1(input: Omit<OfferConfig['model1'], never>)
 
 export async function saveOfferModel2(input: OfferConfig['model2']): Promise<OfferActionResult> {
   await requireAdmin();
+  const img = input.img.trim() ? sanitizeSafeUrl(input.img) : '';
+  if (input.img.trim() && !img) return { ok: false, message: '⚠️ সঠিক ছবির URL দিন' };
+  const url = input.url.trim() ? sanitizeSafeUrl(input.url, { allowHttp: true }) : '';
+  if (input.url.trim() && !url) return { ok: false, message: '⚠️ সঠিক টার্গেট লিংক দিন' };
   const cfg = await getOfferConfig();
   cfg.model2 = {
-    img: sanitizeInput(input.img),
-    url: sanitizeInput(input.url),
+    img,
+    url,
   };
   await persistOfferConfig(cfg);
   return { ok: true };
@@ -106,9 +109,11 @@ export async function saveOfferModel2(input: OfferConfig['model2']): Promise<Off
 
 export async function saveOfferModel3(input: OfferConfig['model3']): Promise<OfferActionResult> {
   await requireAdmin();
+  const pid = String(input.product_id ?? '').trim();
+  if (pid && !isValidPositiveIntId(pid)) return { ok: false, message: '⚠️ সঠিক প্রোডাক্ট বাছাই করুন' };
   const cfg = await getOfferConfig();
   cfg.model3 = {
-    product_id: input.product_id,
+    product_id: pid,
     badge_text: sanitizeInput(input.badge_text) || 'HOT DEAL',
   };
   await persistOfferConfig(cfg);

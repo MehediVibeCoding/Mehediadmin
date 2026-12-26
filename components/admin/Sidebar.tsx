@@ -120,9 +120,8 @@ const NAV_SECTIONS: NavSection[] = [
       },
       {
         href: '/products/parser',
-        label: 'AI Planner',
+        label: 'স্মার্ট পার্সার',
         enabled: true,
-        badge: { text: 'AUTO', bg: '#44A7FC' },
         icon: (
           <>
             <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83" />
@@ -134,7 +133,6 @@ const NAV_SECTIONS: NavSection[] = [
         href: '/uddoog',
         label: 'উদ্যোগ',
         enabled: true,
-        badge: { text: 'DROP', bg: '#44A7FC' },
         icon: (
           <>
             <rect x="1" y="3" width="15" height="13" rx="1" />
@@ -284,17 +282,6 @@ const NAV_SECTIONS: NavSection[] = [
             <rect x="3" y="3" width="18" height="18" rx="2" />
             <circle cx="8.5" cy="8.5" r="1.5" />
             <polyline points="21 15 16 10 5 21" />
-          </>
-        ),
-      },
-      {
-        href: '/header-copy',
-        label: 'হেডার টেক্সট',
-        enabled: false,
-        icon: (
-          <>
-            <path d="M12 20h9" />
-            <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
           </>
         ),
       },
@@ -588,7 +575,7 @@ function DesktopSidebar({ activeHref, onLogout }: { activeHref: string; onLogout
         onBlurCapture={(e) => {
           if (!e.currentTarget.contains(e.relatedTarget as Node | null)) close();
         }}
-        className={`desktop-glass-rail fixed bottom-3 left-3 top-3 z-50 flex flex-col overflow-hidden rounded-[26px] border border-white/80 backdrop-blur-xl backdrop-saturate-150 transition-[width,box-shadow,background-color] duration-[440ms] ease-[cubic-bezier(.32,.72,0,1)] will-change-[width] [contain:layout_style] motion-reduce:transition-none ${
+        className={`fixed bottom-3 left-3 top-3 z-50 flex flex-col overflow-hidden rounded-[26px] border border-white/80 backdrop-blur-xl backdrop-saturate-150 transition-[width,box-shadow,background-color] duration-[440ms] ease-[cubic-bezier(.32,.72,0,1)] will-change-[width] [contain:layout_style] motion-reduce:transition-none ${
           expanded
             ? 'w-[260px] bg-white/95'
             : 'w-[72px] bg-white/80'
@@ -802,7 +789,10 @@ function MobileDock({
               onPointerEnter={() => warmRoute(slot.href as string)}
               className={tabCls(active)}
             >
-              <NavIcon className={iconCls(active)}>{slot.icon}</NavIcon>
+              <span className="relative">
+                <NavIcon className={iconCls(active)}>{slot.icon}</NavIcon>
+                {slot.href === '/orders' && <PendingOrdersBadge active={active} className="!absolute -right-2.5 -top-1 ring-1 ring-white" />}
+              </span>
               <span className="font-body text-[10px] font-extrabold leading-none">{slot.label}</span>
             </Link>
           );

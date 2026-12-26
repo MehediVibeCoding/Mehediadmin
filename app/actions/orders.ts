@@ -350,40 +350,52 @@ export async function bulkUpdateOrderStatus(
   // কল হয় (প্রতিটা নিজের মধ্যে atomic ও row-locked) — একটা ব্যর্থ হলে
   // (যেমন অপর্যাপ্ত স্টক) শুধু সেটাই বাদ পড়ে, বাকিগুলো চলতে থাকে।
   const failedIds: string[] = [];
+  let insufficientCount = 0;
   let changed = 0;
-  for (const id of ids) {
-    const { error } = await supabase.rpc('admin_transition_order_status', {
-      p_order_id: id,
-      p_new_status: status,
-      p_admin_email: adminEmail,
+  const BATCH = 8;
+  for (let i = 0; i < ids.length; i += BATCH) {
+    const chunk = ids.slice(i, i + BATCH);
+    const settled = await Promise.allSettled(
+      chunk.map((id) =>
+        supabase.rpc('admin_transition_order_status', {
+          p_order_id: id,
+          p_new_status: status,
+          p_admin_email: adminEmail,
+        })
+      )
+    );
+    settled.forEach((res, idx) => {
+      const id = chunk[idx];
+      if (res.status === 'rejected' || res.value.error) {
+        failedIds.push(id);
+        const msg = res.status === 'fulfilled' ? res.value.error?.message || '' : '';
+        if (msg.includes('INSUFFICIENT_STOCK')) insufficientCount++;
+      } else {
+        changed++;
+      }
     });
-    if (error) {
-      failedIds.push(id);
-      continue;
-    }
-    changed++;
   }
 
   invalidateOrdersData();
 
   if (!changed && failedIds.length) {
-    return {
-      status: 'error',
-      changed: 0,
-      message: enteringRestored
+    const msg =
+      insufficientCount === failedIds.length
+        ? 'কোনো অর্ডারেই পর্যাপ্ত স্টক নেই — রি-কনফার্ম করা যায়নি।'
+        : enteringRestored
         ? 'কোনো অর্ডারেরই স্টক রিস্টোর করা যায়নি — restore_product_stock ফাংশন চেক করো।'
-        : 'কোনো অর্ডারেই পর্যাপ্ত স্টক নেই — রি-কনফার্ম করা যায়নি।',
-    };
+        : 'বাল্ক আপডেট ব্যর্থ হয়েছে — অর্ডার খুঁজে পাওয়া যায়নি বা ডাটাবেজ ত্রুটি হয়েছে।';
+    return { status: 'error', changed: 0, message: msg };
   }
 
   if (failedIds.length) {
-    return {
-      status: 'ok',
-      changed,
-      message: enteringRestored
+    const msg =
+      insufficientCount === failedIds.length
+        ? `${failedIds.length}টি অর্ডারে পর্যাপ্ত স্টক না থাকায় সেগুলো রি-কনফার্ম হয়নি`
+        : enteringRestored
         ? `${failedIds.length}টি অর্ডারের স্টক রিস্টোর ব্যর্থ হওয়ায় সেগুলো reject হয়নি`
-        : `${failedIds.length}টি অর্ডারে পর্যাপ্ত স্টক না থাকায় সেগুলো রি-কনফার্ম হয়নি`,
-    };
+        : `${failedIds.length}টি অর্ডার আপডেট হয়নি${insufficientCount ? ` (${insufficientCount}টিতে অপর্যাপ্ত স্টক)` : ''}`;
+    return { status: 'ok', changed, message: msg };
   }
 
   return { status: 'ok', changed };

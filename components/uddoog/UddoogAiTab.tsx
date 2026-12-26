@@ -6,6 +6,7 @@ import ConfirmDialog from '@/components/common/ConfirmDialog';
 import { SelectBox } from '@/components/common/FormField';
 import {
   enqueueAi, getAiDetail, getAiState, publishAi, publishAllGreen, removeAiJob, revertAi, runAiStep, saveAiConfig, saveAiDraft, testAiConnections,
+  reviseAiWithNote,
   type AiDetail, type AiRow,
 } from '@/app/actions/aiContent';
 import type { AiConfig, ProductContent } from '@/lib/aiContent/types';
@@ -35,9 +36,13 @@ const STATUS: Record<AiRow['status'], string> = {
 const STAGE = { writing: 'এখন লেখা হচ্ছে', auditing: 'এখন যাচাই হচ্ছে', waiting: 'একটু পরে আবার' };
 
 // ─────────── খসড়া ⇄ লেখার ঘর ───────────
-type Form = Record<keyof ProductContent, string>;
+type Form = Record<keyof Required<ProductContent>, string>;
 const toForm = (d: ProductContent): Form => ({
   ...d,
+  name: d.name || '',
+  cats: (d.cats || []).join(', '),
+  color_name: d.color_name || '',
+  color_swatch: d.color_swatch || '',
   brand: d.brand || '',
   badge: d.badge || '',
   old: d.old ? String(d.old) : '',
@@ -50,6 +55,7 @@ const lines = (s: string) => s.split('\n').map((x) => x.trim()).filter(Boolean);
 const blocks = (s: string) => s.split(/\n\s*\n/).map(lines).filter((b) => b.length > 1);
 const fromForm = (f: Form): ProductContent => ({
   ...f,
+  cats: f.cats.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean),
   old: Number(f.old.replace(/[^0-9]/g, '')) || 0,
   features: lines(f.features),
   specs: Object.fromEntries(lines(f.specs).filter((l) => l.includes(':')).map((l) => [l.slice(0, l.indexOf(':')).trim(), l.slice(l.indexOf(':') + 1).trim()])),
@@ -110,11 +116,23 @@ function Preview({ d, price }: { d: ProductContent; price: number }) {
   );
 }
 
-function Detail({ row, reload, ask }: { row: AiRow; reload: () => Promise<void>; ask: (a: Ask) => void }) {
+function ReviewModal({
+  row,
+  onClose,
+  reload,
+  ask,
+}: {
+  row: AiRow;
+  onClose: () => void;
+  reload: () => Promise<void>;
+  ask: (a: Ask) => void;
+}) {
   const { showToast } = useToast();
   const [detail, setDetail] = useState<AiDetail | null>(null);
   const [form, setForm] = useState<Form | null>(null);
   const [busy, setBusy] = useState(false);
+  const [chatNote, setChatNote] = useState('');
+  const [revising, setRevising] = useState(false);
   const load = useCallback(async () => setDetail(await getAiDetail(row.productId)), [row.productId]);
   useEffect(() => { load(); }, [load, row.status]);
 
@@ -123,7 +141,7 @@ function Detail({ row, reload, ask }: { row: AiRow; reload: () => Promise<void>;
     try {
       const r = await fn();
       showToast(r.message === 'প্রোডাক্টে বসেছে' ? 'অনুমোদিত। লাইভ করতে উপরের “এখনই প্রকাশ করুন” চাপুন' : r.message);
-      if (r.ok) { setForm(null); await reload(); await load(); }
+      if (r.ok) { setForm(null); await reload(); await load(); if (r.message === 'প্রোডাক্টে বসেছে') onClose(); }
     } catch {
       showToast('সংযোগ ব্যর্থ, আবার চেষ্টা করুন');
     } finally {
@@ -136,67 +154,132 @@ function Detail({ row, reload, ask }: { row: AiRow; reload: () => Promise<void>;
     return r;
   });
 
-  if (!detail) return <div className="p-4 font-body text-[13px] text-muted">খুলছে…</div>;
-  const d = detail.draft;
+  const handleRevise = async (noteText: string) => {
+    const text = noteText.trim();
+    if (!text) return;
+    setRevising(true);
+    try {
+      const r = await reviseAiWithNote(row.productId, text);
+      showToast(r.message);
+      if (r.ok) {
+        setChatNote('');
+        await reload();
+        await load();
+      }
+    } catch {
+      showToast('AI রিভিশন ব্যর্থ হয়েছে, আবার চেষ্টা করুন');
+    } finally {
+      setRevising(false);
+    }
+  };
+
+  const CHIPS = ['হিরো বিবরণ ছোট করো', 'কালার নাম যোগ করো', 'স্পেক ঠিক করো', 'বুলেট পয়েন্ট সংক্ষেপ করো'];
+
+  const d = detail?.draft ?? null;
   return (
-    <div className="border-t border-border-base p-4">
-      {detail.notes.length > 0 && (
-        <div className="space-y-1.5">
-          {detail.notes.map((n, i) => (
-            <div key={i} className={`rounded-xl px-3 py-2 font-body text-[12.5px] font-semibold ${FLAG[n.level].box}`}>{n.text}</div>
-          ))}
-        </div>
-      )}
-      {d && form ? (
-        <div className="mt-3 space-y-3">
-          {FIELDS.map(([key, label, rows]) => (
-            <label key={key} className="block">
-              <span className="mb-1 block font-body text-[12px] font-extrabold text-ink">{label}</span>
-              <textarea rows={rows} className={FIELD} value={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })} />
-            </label>
-          ))}
-          <div>
-            <span className="mb-1 block font-body text-[12px] font-extrabold text-ink">ব্যাজ</span>
-            <SelectBox value={form.badge} onChange={(v) => setForm({ ...form, badge: v })}>
-              <option value="">নেই</option>
-              {['HOT', 'NEW', 'SALE', 'OFFER'].map((b) => <option key={b} value={b}>{b}</option>)}
-            </SelectBox>
+    <div className="animate-soft-fade-in fixed inset-0 z-[60] flex items-end justify-center bg-ink/45 backdrop-blur-[3px] md:items-center md:p-5" onClick={(e) => e.target === e.currentTarget && !busy && !revising && onClose()} role="dialog" aria-modal="true">
+      <div className="animate-sheet-up flex max-h-[94dvh] w-full max-w-[700px] flex-col overflow-hidden rounded-t-[30px] bg-white shadow-[0_-12px_50px_rgba(26,26,26,0.22)] md:max-h-[90dvh] md:rounded-[28px] md:shadow-[0_24px_70px_rgba(26,26,26,0.28)]">
+        <div className="shrink-0 border-b border-brand-light/20 bg-gradient-to-b from-brand-light/[0.12] to-white px-5 pb-3 pt-2.5 md:pt-4">
+          <div className="mx-auto mb-2 h-1.5 w-11 rounded-full bg-brand-light/30 md:hidden" />
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <div className="font-body text-[11px] font-extrabold uppercase tracking-wider text-brand-light">খসড়া অনুমোদন ও সম্পাদনা</div>
+              <h3 className="line-clamp-1 font-body text-[18px] font-black text-ink">{row.name}</h3>
+            </div>
+            <button type="button" onClick={onClose} disabled={busy || revising} aria-label="বন্ধ করুন" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white text-ink shadow-sh1 transition-all active:scale-90">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
+            </button>
           </div>
         </div>
-      ) : d ? <div className="mt-2"><Preview d={d} price={row.price} /></div> : null}
 
-      {detail.sources.length > 0 && !form && (
-        <div className="mt-4 font-body text-[12px] text-muted">
-          তথ্যসূত্র: {detail.sources.map((u, i) => <a key={u} href={u} target="_blank" rel="noopener noreferrer" className="mr-2 font-bold text-brand-light underline">{i + 1}</a>)}
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5">
+          {!detail ? (
+            <div className="py-12 text-center font-body text-[13px] text-muted">খুলছে…</div>
+          ) : (
+            <>
+              {detail.notes.length > 0 && (
+                <div className="space-y-1.5">
+                  {detail.notes.map((n, i) => (
+                    <div key={i} className={`rounded-xl px-3 py-2 font-body text-[12.5px] font-semibold ${FLAG[n.level].box}`}>{n.text}</div>
+                  ))}
+                </div>
+              )}
+              {d && form ? (
+                <div className="mt-3 space-y-3">
+                  {FIELDS.map(([key, label, rows]) => (
+                    <label key={key} className="block">
+                      <span className="mb-1 block font-body text-[12px] font-extrabold text-ink">{label}</span>
+                      <textarea rows={rows} className={FIELD} value={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })} />
+                    </label>
+                  ))}
+                  <div>
+                    <span className="mb-1 block font-body text-[12px] font-extrabold text-ink">ব্যাজ</span>
+                    <SelectBox value={form.badge} onChange={(v) => setForm({ ...form, badge: v })}>
+                      <option value="">নেই</option>
+                      {['HOT', 'NEW', 'SALE', 'OFFER'].map((b) => <option key={b} value={b}>{b}</option>)}
+                    </SelectBox>
+                  </div>
+                </div>
+              ) : d ? <div className="mt-2"><Preview d={d} price={row.price} /></div> : null}
+
+              {detail.sources.length > 0 && !form && (
+                <div className="mt-4 font-body text-[12px] text-muted">
+                  তথ্যসূত্র: {detail.sources.map((u, i) => <a key={u} href={u} target="_blank" rel="noopener noreferrer" className="mr-2 font-bold text-brand-light underline">{i + 1}</a>)}
+                </div>
+              )}
+              {detail.writer && <div className="mt-2 font-body text-[11px] text-muted">লিখেছে {detail.writer}{detail.auditor ? ' · অডিট GPT-OSS' : ''}</div>}
+
+              {/* 💬 AI চ্যাট / রিভিশন নির্দেশনা বক্স */}
+              {d && !form && (
+                <div className="mt-5 rounded-2xl border border-brand-light/40 bg-brand-light/[0.08] p-3.5">
+                  <div className="font-body text-[12px] font-black text-ink">AI-কে নির্দেশনা দিয়ে খসড়া শুধরে নিন:</div>
+                  <div className="no-scrollbar -mx-1 mt-2 flex gap-1.5 overflow-x-auto px-1 pb-1">
+                    {CHIPS.map((c) => (
+                      <button key={c} type="button" disabled={revising} onClick={() => void handleRevise(c)} className="flex h-7 shrink-0 items-center rounded-full border border-brand-light/30 bg-white px-2.5 font-body text-[11px] font-extrabold text-ink transition-colors hover:bg-brand-light hover:text-white">
+                        {c}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="mt-2 flex gap-1.5">
+                    <input value={chatNote} onChange={(e) => setChatNote(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void handleRevise(chatNote); }} placeholder="যেমন: 'হিরো বিবরণ আরেকটু প্রাণবন্ত করো'..." disabled={revising} className="h-10 min-w-0 flex-1 rounded-full border border-border-base bg-white px-3.5 font-body text-[12.5px] font-medium text-ink outline-none focus:border-brand-light" />
+                    <button type="button" disabled={revising || !chatNote.trim()} onClick={() => void handleRevise(chatNote)} className={`${PRIMARY} h-10 px-4 text-[12px]`}>
+                      {revising ? 'হচ্ছে…' : 'বদলান'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
         </div>
-      )}
-      {detail.writer && <div className="mt-1 font-body text-[11px] text-muted">লিখেছে {detail.writer}{detail.auditor ? ' · অডিট GPT-OSS' : ''}</div>}
 
-      <div className="mt-4 flex flex-wrap gap-2 border-t border-border-base/60 pt-3">
-        {form ? (
-          <>
-            <button type="button" disabled={busy} className={`${PRIMARY} flex-1`} onClick={() => act(() => saveAiDraft(row.productId, fromForm(form)))}>খসড়া সেভ</button>
-            <button type="button" className={GHOST} onClick={() => setForm(null)}>বাতিল</button>
-          </>
-        ) : (
-          <>
-            {row.status === 'ready' && <button type="button" disabled={busy} className={`${PRIMARY} w-full`} onClick={publish}>{row.hidden ? 'অনুমোদন দিয়ে প্রকাশ করুন' : 'নতুন লেখা বসান'}</button>}
-            {d && ['ready', 'published'].includes(row.status) && <button type="button" className={BTN_SKY} onClick={() => setForm(toForm({ ...d }))}>হাতে ঠিক করুন</button>}
-            <button type="button" disabled={busy} className={GHOST}
-              onClick={() => {
-                const again = () => void act(() => enqueueAi([row.productId]));
-                if (!d) again();
-                else ask({ title: 'নতুন করে লেখাবেন?', message: 'এই খসড়া মুছে নতুন করে লেখা হবে।', label: 'আবার লেখাও', tone: 'brand', run: again });
-              }}>আবার লেখাও</button>
-            {detail.canRevert && <button type="button" disabled={busy} className={GHOST} onClick={() => act(() => revertAi(row.productId))}>আগের লেখা ফেরত</button>}
-            {(['queued', 'written', 'ready', 'failed'].includes(row.status) || (row.status === 'new' && row.hidden)) && (
-              <button type="button" disabled={busy} className={BTN_DANGER}
-                onClick={() => ask({ title: 'লাইন থেকে সরাবেন?', message: row.hidden ? 'অপ্রকাশিত খসড়া মুছে যাবে, প্রোডাক্টটা Uddoog তালিকায় ফিরে যাবে।' : 'অপ্রকাশিত খসড়া মুছে যাবে।', label: 'সরান', run: () => void act(() => removeAiJob(row.productId)) })}>
-                <Icon name="trash" />সরান
-              </button>
+        <div className="shrink-0 border-t border-border-base/70 bg-white px-5 pt-3" style={{ paddingBottom: 'calc(16px + env(safe-area-inset-bottom, 0px))' }}>
+          <div className="flex flex-wrap gap-2">
+            {form ? (
+              <>
+                <button type="button" disabled={busy} className={`${PRIMARY} flex-1`} onClick={() => act(() => saveAiDraft(row.productId, fromForm(form)))}>খসড়া সেভ</button>
+                <button type="button" className={GHOST} onClick={() => setForm(null)}>বাতিল</button>
+              </>
+            ) : (
+              <>
+                {row.status === 'ready' && <button type="button" disabled={busy || revising} className={`${PRIMARY} flex-1`} onClick={publish}>{row.hidden ? 'অনুমোদন ও প্রকাশ' : 'নতুন লেখা বসান'}</button>}
+                {d && ['ready', 'published'].includes(row.status) && <button type="button" className={BTN_SKY} onClick={() => setForm(toForm({ ...d }))}>হাতে ঠিক করুন</button>}
+                <button type="button" disabled={busy || revising} className={GHOST}
+                  onClick={() => {
+                    const again = () => void act(() => enqueueAi([row.productId]));
+                    if (!d) again();
+                    else ask({ title: 'নতুন করে লেখাবেন?', message: 'এই খসড়া মুছে নতুন করে লেখা হবে।', label: 'আবার লেখাও', tone: 'brand', run: again });
+                  }}>আবার লেখাও</button>
+                {detail?.canRevert && <button type="button" disabled={busy || revising} className={GHOST} onClick={() => act(() => revertAi(row.productId))}>আগের লেখা ফেরত</button>}
+                {(['queued', 'written', 'ready', 'failed'].includes(row.status) || (row.status === 'new' && row.hidden)) && (
+                  <button type="button" disabled={busy} className={BTN_DANGER}
+                    onClick={() => ask({ title: 'লাইন থেকে সরাবেন?', message: row.hidden ? 'অপ্রকাশিত খসড়া মুছে যাবে, প্রোডাক্টটা Uddoog তালিকায় ফিরে যাবে।' : 'অপ্রকাশিত খসড়া মুছে যাবে।', label: 'সরান', run: () => void act(() => removeAiJob(row.productId)) })}>
+                    <Icon name="trash" />সরান
+                  </button>
+                )}
+              </>
             )}
-          </>
-        )}
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -332,7 +415,7 @@ export default function UddoogAiTab({ onChanged }: { onChanged: () => void }) {
           <div className="flex"><SearchBox value={search} onChange={setSearch} placeholder="নাম দিয়ে খুঁজুন" /></div>
           {view === 'review' && green > 0 && (
             <button type="button" disabled={running} className={`${PRIMARY} w-full`}
-              onClick={() => setAsking({ title: 'একসাথে বসাবেন?', message: `সবুজ চিহ্নের ${Math.min(green, 50)}টা খসড়া বসবে।`, label: 'বসান', tone: 'brand', run: () => void publishGreen() })}>
+              onClick={() => setAsking({ title: 'একসাথে বসাবেন?', message: `সবুজ চিহ্নের ${Math.min(green, 10)}টা খসড়া বসবে।`, label: 'বসান', tone: 'brand', run: () => void publishGreen() })}>
               সবুজ {green}টা একসাথে প্রকাশ
             </button>
           )}
@@ -341,7 +424,7 @@ export default function UddoogAiTab({ onChanged }: { onChanged: () => void }) {
             const flag = r.status === 'ready' && r.flag ? FLAG[r.flag] : null;
             return (
               <article key={r.productId} className={CARD}>
-                <button type="button" onClick={() => setOpen(open === r.productId ? null : r.productId)} aria-expanded={open === r.productId} className="flex w-full items-start gap-2.5 p-3 text-left">
+                <button type="button" onClick={() => setOpen(r.productId)} className="flex w-full items-start gap-2.5 p-3 text-left">
                   <Thumb src={r.image} />
                   <span className="min-w-0 flex-1">
                     <span className="line-clamp-2 font-body text-[13px] font-extrabold leading-snug text-ink">{r.name}</span>
@@ -354,10 +437,12 @@ export default function UddoogAiTab({ onChanged }: { onChanged: () => void }) {
                   </span>
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" className={`mt-1 h-4 w-4 shrink-0 text-brand-light transition-all duration-brand ${open === r.productId ? 'rotate-180' : ''}`}><path d="m6 9 6 6 6-6" /></svg>
                 </button>
-                {open === r.productId && <Detail row={r} reload={reload} ask={setAsking} />}
               </article>
             );
           })}
+          {open !== null && inView.find((r) => r.productId === open) && (
+            <ReviewModal row={inView.find((r) => r.productId === open)!} onClose={() => setOpen(null)} reload={reload} ask={setAsking} />
+          )}
           {inView.length > limit && <button type="button" className={`${GHOST} w-full`} onClick={() => setLimit(limit + 20)}>আরও দেখুন</button>}
         </>
       )}

@@ -62,6 +62,7 @@ export async function listProductQuestions(): Promise<ProductQuestionWithAnswers
 export interface QaActionResult {
   ok: boolean;
   message?: string;
+  id?: number;
 }
 
 export async function answerQuestion(questionId: number, answerText: string): Promise<QaActionResult> {
@@ -73,16 +74,16 @@ export async function answerQuestion(questionId: number, answerText: string): Pr
   if (!answer) return { ok: false, message: '❌ উত্তর লিখুন' };
 
   const supabase = createServiceRoleClient();
-  const { error } = await supabase.from(A_TABLE).insert({
+  const { data, error } = await supabase.from(A_TABLE).insert({
     question_id: questionId,
     author_name: ADMIN_AUTHOR_NAME,
     is_admin: true,
     answer,
-  });
+  }).select('id').single();
   if (error) return { ok: false, message: '❌ সমস্যা হয়েছে: ' + error.message };
 
   revalidatePath(PATH);
-  return { ok: true };
+  return { ok: true, id: data?.id };
 }
 
 export async function deleteQuestion(id: number): Promise<QaActionResult> {
@@ -91,7 +92,8 @@ export async function deleteQuestion(id: number): Promise<QaActionResult> {
   const supabase = createServiceRoleClient();
 
   // DB-তে ON DELETE CASCADE নিশ্চিত না থাকায় আগে সব উত্তর মুছে, তারপর প্রশ্ন মুছছি
-  await supabase.from(A_TABLE).delete().eq('question_id', id);
+  const { error: ansError } = await supabase.from(A_TABLE).delete().eq('question_id', id);
+  if (ansError) return { ok: false, message: '❌ উত্তর মুছতে সমস্যা: ' + ansError.message };
   const { error } = await supabase.from(Q_TABLE).delete().eq('id', id);
   if (error) return { ok: false, message: '❌ মুছতে সমস্যা: ' + error.message };
 

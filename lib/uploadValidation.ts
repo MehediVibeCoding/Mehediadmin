@@ -55,12 +55,13 @@ export async function verifyImageMagicBytes(file: File, mime: string): Promise<b
 export const MAGIC_BYTE_MISMATCH_MESSAGE =
   'ফাইলের ভেতরের ডাটা ঘোষিত ফরম্যাটের সাথে মেলেনি — আসল JPG/PNG/WebP ছবি আপলোড করুন';
 
-export async function validateImageUpload(file: File): Promise<UploadValidationResult> {
+export async function validateImageUpload(file: File, maxBytes = MAX_UPLOAD_BYTES): Promise<UploadValidationResult> {
   if (!file || file.size === 0) {
     return { ok: false, message: 'কোনো ফাইল পাওয়া যায়নি' };
   }
-  if (file.size > MAX_UPLOAD_BYTES) {
-    return { ok: false, message: 'ফাইল সাইজ সর্বোচ্চ 8MB হতে পারবে' };
+  if (file.size > maxBytes) {
+    const maxMb = Math.round((maxBytes / (1024 * 1024)) * 10) / 10;
+    return { ok: false, message: `ফাইল সাইজ সর্বোচ্চ ${maxMb}MB হতে পারবে` };
   }
   const ext = ALLOWED_IMAGE_MIME[file.type];
   if (!ext) {

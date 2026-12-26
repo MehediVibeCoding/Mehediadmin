@@ -1,104 +1,18 @@
-import type { Order, OrderStatus, Product } from '@/types';
-
-// legacy DEFAULT_UNIT_PROFIT — বেশিরভাগ প্রোডাক্টে ডিফল্ট প্রফিট ৳২০০, specs._profit না থাকলে
-export const DEFAULT_UNIT_PROFIT = 200;
-
-// legacy renderProfitPage() — শুধু confirmed/shipped/delivered অর্ডারই "আসল" প্রফিট,
-// pending/cancelled বাদ (dashboard.ts-এর CONFIRMED_STATUSES-এর সাথে অভিন্ন)
-export const PROFIT_STATUSES: OrderStatus[] = ['confirmed', 'shipped', 'delivered'];
-
-// প্রোডাক্ট নাম দিয়ে match করে প্রতি ইউনিটের প্রফিট বের করো (legacy getUnitProfitByName)
-export function getUnitProfitByName(name: string, products: Product[]): number {
-  const key = (name || '').toLowerCase().trim();
-  if (!key) return DEFAULT_UNIT_PROFIT;
-  const p = products.find((x) => (x.name || '').toLowerCase().trim() === key);
-  // 🔒 আগে p?.specs?._profit থেকে আসত (RLS-এ পাবলিক-রিডেবল ছিল) — এখন product_costs-জয়েনড p.unit_profit
-  const profit = p?.unit_profit;
-  if (profit != null && !Number.isNaN(Number(profit))) return Number(profit);
-  return DEFAULT_UNIT_PROFIT;
-}
-
-// অর্ডার বসার মুহূর্তের স্ন্যাপশট থেকে প্রতি ইউনিটের প্রফিট (item id দিয়ে)।
-// ⚠️ id কোথাও সংখ্যা (1), কোথাও স্ট্রিং ("1") হয়ে সেভ হয়েছে — তাই String() দিয়ে তুলনা।
-function getSnapshotUnitProfit(order: Order, itemId: Order['items'][number]['id']): number | null {
-  if (itemId === undefined || itemId === null) return null;
-  const snap = order.item_profit_snapshot;
-  if (!Array.isArray(snap) || !snap.length) return null;
-  const hit = snap.find((s) => s && String(s.id) === String(itemId));
-  if (!hit) return null;
-  const v = Number(hit.unit_profit);
-  return Number.isNaN(v) ? null : v;
-}
-
-// একটা অর্ডারের সব আইটেমের মোট নেট প্রফিট (legacy computeOrderProfit)
-// অগ্রাধিকার: ১) অর্ডারের নিজের স্ন্যাপশট (প্রোডাক্ট রিনেম/ডিলিট/প্রফিট বদলালেও অতীত অপরিবর্তিত)
-//            ২) স্ন্যাপশট না থাকলে (পুরনো অর্ডার) নাম-ম্যাচ ৩) তারপর ডিফল্ট
-export function computeOrderProfit(order: Order, products: Product[]): number {
-  return (order.items || []).reduce((sum, it) => {
-    const unitProfit =
-      getSnapshotUnitProfit(order, it.id) ?? getUnitProfitByName(it.name, products);
-    const qty = Number(it.qty) || 0;
-    return sum + unitProfit * qty;
-  }, 0);
-}
-
 export interface DateRangeInput {
   start: Date;
   end: Date;
 }
-
-// রেঞ্জের মধ্যে confirmed/shipped/delivered অর্ডার (legacy renderProfitPage inRange filter)
-export function filterProfitOrders(orders: Order[], range: DateRangeInput): Order[] {
-  const start = new Date(range.start);
-  start.setHours(0, 0, 0, 0);
-  const endExclusive = new Date(range.end);
-  endExclusive.setHours(0, 0, 0, 0);
-  endExclusive.setDate(endExclusive.getDate() + 1);
-  return orders.filter((o) => {
-    if (!PROFIT_STATUSES.includes(o.status)) return false;
-    const key = (o.created_at || '').slice(0, 10);
-    if (!key) return false;
-    const d = new Date(key + 'T00:00:00');
-    return d >= start && d < endExclusive;
-  });
-}
-
 interface DayAgg {
   revenue: number;
   profit: number;
   orders: number;
 }
-
-// দিন অনুযায়ী গ্রুপ করা রেভিনিউ/প্রফিট/অর্ডার-সংখ্যা (legacy renderProfitPage dayMap)
-export function buildProfitDayMap(filtered: Order[], products: Product[]): Map<string, DayAgg> {
-  const dayMap = new Map<string, DayAgg>();
-  filtered.forEach((o) => {
-    const key = (o.created_at || '').slice(0, 10);
-    if (!dayMap.has(key)) dayMap.set(key, { revenue: 0, profit: 0, orders: 0 });
-    const row = dayMap.get(key)!;
-    row.revenue += o.total || 0;
-    row.profit += computeOrderProfit(o, products);
-    row.orders += 1;
-  });
-  return dayMap;
-}
-
 export interface ProfitSummary {
   totalProfit: number;
   totalRevenue: number;
   totalOrders: number;
   avgProfit: number;
 }
-
-// স্ট্যাট কার্ড চারটার জন্য (legacy prfTotal/prfRevenue/prfOrders/prfAvg)
-export function computeProfitSummary(filtered: Order[], products: Product[]): ProfitSummary {
-  const totalProfit = filtered.reduce((s, o) => s + computeOrderProfit(o, products), 0);
-  const totalRevenue = filtered.reduce((s, o) => s + (o.total || 0), 0);
-  const totalOrders = filtered.length;
-  const avgProfit = totalOrders ? totalProfit / totalOrders : 0;
-  return { totalProfit, totalRevenue, totalOrders, avgProfit };
-}
-
 export interface ProfitDayRow {
   key: string; // YYYY-MM-DD
   label: string; // বাংলা ফরম্যাট

@@ -36,9 +36,10 @@ export class UnauthorizedError extends Error {
 export const requireAdmin = cache(async (): Promise<{ email: string }> => {
   const supabase = await createClient();
   const { data, error } = await supabase.auth.getClaims();
-  const email = data?.claims?.email;
+  const email = typeof data?.claims?.email === 'string' ? data.claims.email.trim().toLowerCase() : '';
+  const adminEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
 
-  if (error || !email || email !== process.env.ADMIN_EMAIL) {
+  if (error || !email || !adminEmail || email !== adminEmail) {
     throw new UnauthorizedError();
   }
 

@@ -6,12 +6,25 @@
 
 import { createServiceRoleClient } from '@/lib/supabase/server';
 import { requireAdmin } from '@/lib/auth-guard';
-import { sanitizeInput, isValidUuid } from '@/lib/security';
+import { sanitizeInput, sanitizeSafeUrl, isValidUuid } from '@/lib/security';
 import { revalidateGuidePage } from '@/lib/revalidateGuidePage';
 import { RESERVED_URL_PREFIXES } from '@/types/guides';
 import type { GuideBlock, GuidePageTemplate } from '@/types/guides';
 
 const TABLE = 'guide_page_templates';
+
+function deepSanitize<T>(value: T): T {
+  if (typeof value === 'string') return sanitizeInput(value) as unknown as T;
+  if (Array.isArray(value)) return value.map((v) => deepSanitize(v)) as unknown as T;
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = (k === 'href' || k === 'url') && typeof v === 'string' ? sanitizeSafeUrl(v, { allowHttp: true }) : deepSanitize(v);
+    }
+    return out as T;
+  }
+  return value;
+}
 
 function normalizeKey(raw: string): string {
   return sanitizeInput(raw)
@@ -94,7 +107,7 @@ export async function createGuideTemplate(input: {
       name_en: sanitizeInput(input.name_en),
       scope: input.scope,
       url_prefix,
-      block_skeleton: input.block_skeleton ?? [],
+      block_skeleton: deepSanitize(input.block_skeleton ?? []),
       is_active: true,
       updated_by: email,
     })
@@ -132,7 +145,7 @@ export async function updateGuideTemplate(input: {
       name_bn: sanitizeInput(input.name_bn),
       name_en: sanitizeInput(input.name_en),
       url_prefix,
-      block_skeleton: input.block_skeleton,
+      block_skeleton: deepSanitize(input.block_skeleton),
       is_active: input.is_active,
       updated_by: email,
     })

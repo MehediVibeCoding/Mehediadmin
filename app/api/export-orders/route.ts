@@ -24,7 +24,6 @@
 import { NextRequest } from 'next/server';
 import { createServiceRoleClient } from '@/lib/supabase/server';
 import { requireAdmin, UnauthorizedError } from '@/lib/auth-guard';
-import { attachProfitSnapshots } from '@/lib/orderPrivate';
 import { mapOrderRow, getOrderAdvance, getOrderDueCOD, ORDER_STATUS_ORDER } from '@/lib/orders';
 import type { Order, OrderStatus } from '@/types';
 
@@ -66,14 +65,14 @@ const CSV_HEADERS = [
 // রাখা হলো — ছোট, স্বনির্ভর ফাংশন, নতুন ডিপেন্ডেন্সি-চেইন তৈরি করার দরকার নেই।
 function csvEscape(v: unknown): string {
   const s = String(v ?? '');
-  const guarded = /^[=+\-@]/.test(s) ? `'${s}` : s;
+  const guarded = /^\s*[=+\-@\t\r]/.test(s) ? `'${s}` : s;
   return `"${guarded.replace(/"/g, '""')}"`;
 }
 
 function orderToCsvLine(o: Order): string {
   return [
     o.order_num,
-    o.created_at ? new Date(o.created_at).toLocaleDateString() : '',
+    o.created_at ? new Date(o.created_at).toLocaleDateString('en-GB', { timeZone: 'Asia/Dhaka' }) : '',
     o.customer_name,
     o.customer_phone,
     o.customer_district,
@@ -110,6 +109,9 @@ export async function GET(req: NextRequest) {
     statusParam && (ORDER_STATUS_ORDER as string[]).includes(statusParam) ? (statusParam as OrderStatus) : 'all';
   const fromIso = url.searchParams.get('from') || null;
   const toIso = url.searchParams.get('to') || null;
+  if ((fromIso && Number.isNaN(Date.parse(fromIso))) || (toIso && Number.isNaN(Date.parse(toIso)))) {
+    return new Response('অবৈধ তারিখ', { status: 400 });
+  }
   const rawSearch = url.searchParams.get('search') || '';
   const term = rawSearch.replace(SEARCH_UNSAFE, '').trim();
   const digits = rawSearch.replace(/\D/g, '');
@@ -143,11 +145,6 @@ export async function GET(req: NextRequest) {
 
           if (error) throw new Error(error.message);
           if (!data || data.length === 0) break;
-
-          // প্রফিট স্ন্যাপশট CSV কলামে দরকার না, কিন্তু mapOrderRow() আগে
-          // item_profit_snapshot আশা করে কোনো কোনো জায়গায় — নিরাপদে রাখা হলো,
-          // ভবিষ্যতে কলাম যোগ করলে কাজে লাগবে (ব্যর্থ হলেও এক্সপোর্ট থামে না)।
-          await attachProfitSnapshots(supabase, data);
 
           for (const row of data) {
             const order = mapOrderRow(row);

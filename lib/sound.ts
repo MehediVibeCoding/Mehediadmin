@@ -35,6 +35,8 @@ export function subscribeSoundMute(cb: () => void): () => void {
 // legacy playChaChing() হুবহু পোর্ট — Web Audio API দিয়ে "Cha-Ching!" ক্যাশ
 // রেজিস্টার সাউন্ড, কোনো audio file লাগে না। নতুন অর্ডার এলে ও অর্ডার
 // confirm করলে বাজে।
+let sharedAudioCtx: AudioContext | null = null;
+
 export function playChaChing(): void {
   if (typeof window === 'undefined') return;
   if (isSoundMuted()) return;
@@ -42,7 +44,13 @@ export function playChaChing(): void {
     const AudioCtx =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    const ctx = new AudioCtx();
+    if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+      sharedAudioCtx = new AudioCtx();
+    }
+    const ctx = sharedAudioCtx;
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
     const now = ctx.currentTime;
 
     // "Cha" — উজ্জ্বল বেল কর্ড

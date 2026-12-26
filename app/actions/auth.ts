@@ -44,7 +44,7 @@ export async function login(email: string, password: string, turnstileToken: str
     return { error: RATE_LIMITED_ERROR };
   }
 
-  const captchaOk = await verifyTurnstileServer(turnstileToken);
+  const captchaOk = await verifyTurnstileServer(turnstileToken, ip);
   if (!captchaOk) {
     return { error: CAPTCHA_ERROR };
   }
@@ -65,14 +65,18 @@ export async function login(email: string, password: string, turnstileToken: str
   // মিললে middleware তাকে আবার /login-এ ফেরত পাঠাবে। এলার্ট শুধু প্রকৃত অ্যাডমিন
   // ইমেইলের বেলাতেই পাঠানো হয় — অন্য কারো শুধু sign-in করার চেষ্টায় না (স্কোপ যা
   // জিজ্ঞেস করা হয়েছিল তার বাইরে, পরে চাইলে আলাদাভাবে যোগ করা যাবে)।
-  const isAdmin = data.user.email === process.env.ADMIN_EMAIL;
-  if (isAdmin) {
-    const userAgent = hdrs.get('user-agent') || '';
-    const adminEmail = data.user.email;
-    after(async () => {
-      await sendAdminLoginAlert({ ip, userAgent, email: adminEmail });
-    });
+  const expectedAdmin = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+  const isAdmin = !!expectedAdmin && data.user.email.trim().toLowerCase() === expectedAdmin;
+  if (!isAdmin) {
+    await supabase.auth.signOut();
+    return { error: GENERIC_ERROR };
   }
+
+  const userAgent = hdrs.get('user-agent') || '';
+  const adminEmail = data.user.email;
+  after(async () => {
+    await sendAdminLoginAlert({ ip, userAgent, email: adminEmail });
+  });
 
   redirect('/');
 }

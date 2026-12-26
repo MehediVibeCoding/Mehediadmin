@@ -184,8 +184,10 @@ async function writePendingState(state: PendingState): Promise<void> {
   }
 }
 
+let pendingMutex = Promise.resolve();
+
 /** বদল জমা রাখে। change না দিলে "পুরো পার্জ লাগবে" চিহ্নিত হয় (আগের আচরণ)। কখনো throw করে না। */
-async function recordChange(change?: ProductChange | ProductChange[]): Promise<void> {
+async function recordChange(change?: ProductChange | ProductChange[]): Promise<number> {
   const existing = await readPendingState();
   // জমানো-তথ্য নেই অথচ পেন্ডিং গণনা আছে = এই আপডেটের আগের সেভগুলো (কী বদলেছিল জানা নেই) → প্রকাশে পুরো পার্জই নিরাপদ
   const hadUntracked = !existing && (await getPendingCount()) > 0;
@@ -209,6 +211,7 @@ async function recordChange(change?: ProductChange | ProductChange[]): Promise<v
     }
   }
   await writePendingState(current);
+  return current.full ? Math.max(Object.keys(current.items).length, 1) : Object.keys(current.items).length;
 }
 
 /** জমানো তথ্য → লাইভ সাইটে পাঠানোর বডি। `null` = পুরো পার্জ (`{}` পাঠাও) */
@@ -281,6 +284,8 @@ export const CATALOG_PENDING_KEY = 'catalog_pending';
 
 export async function getPendingCount(): Promise<number> {
   try {
+    const state = await readPendingState();
+    if (state) return state.full ? Math.max(Object.keys(state.items).length, 1) : Object.keys(state.items).length;
     const supabase = createServiceRoleClient();
     const { data, error } = await supabase
       .from('admin_sync_status')
@@ -338,7 +343,11 @@ export async function revalidateVangcurCatalog(change?: ProductChange | ProductC
   // প্রোডাক্ট/স্টক/প্রফিট সেভের পর অ্যাডমিনের নিজের ক্যাশও (ড্যাশবোর্ডের কম-স্টক, প্রফিট) মুছে ফেলি —
   // এটা প্রতিটা প্রোডাক্ট-রাইটের পরে ডাকা হয়, তাই এক জায়গাতেই সব কভার হয়
   invalidateProductsData();
-  await recordChange(change);
-  await setPendingCount((await getPendingCount()) + 1);
+  const job = pendingMutex.then(async () => {
+    const count = await recordChange(change);
+    await setPendingCount(count);
+  });
+  pendingMutex = job.catch(() => {});
+  await job;
   return { ok: true, message: 'পেন্ডিং' };
 }

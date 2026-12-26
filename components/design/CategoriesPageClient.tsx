@@ -243,27 +243,27 @@ export default function CategoriesPageClient({ categories, productCounts }: Prop
                 {/* প্রোডাক্ট পেজে লিঙ্ক */}
                 <a
                   href={`/products?openAdd=${encodeURIComponent(c.id)}`}
-                  className="hidden h-9 items-center gap-1 rounded-full border border-border-base/80 bg-white px-3 font-body text-[11.5px] font-extrabold text-ink transition-all duration-brand hover:border-brand-light hover:text-brand-light active:scale-95 sm:inline-flex"
+                  className="inline-flex h-9 items-center gap-1 rounded-full border border-border-base/80 bg-white px-2.5 sm:px-3 font-body text-[11px] sm:text-[11.5px] font-extrabold text-ink transition-all duration-brand hover:border-brand-light hover:text-brand-light active:scale-95"
                   title="এই ক্যাটাগরিতে নতুন প্রোডাক্ট যোগ করুন"
                 >
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" className="h-3 w-3 text-brand-light">
                     <path d="M12 5v14M5 12h14" />
                   </svg>
-                  +প্রোডাক্ট
+                  <span className="hidden xs:inline">+প্রোডাক্ট</span>
                 </a>
 
                 {/* গাইড পেজ বাটন */}
                 <button
                   type="button"
                   onClick={() => setGuidePagesFor(c)}
-                  className="hidden h-9 items-center gap-1 rounded-full border border-brand-light/40 bg-brand-light/10 px-3 font-body text-[11.5px] font-extrabold text-ink transition-all duration-brand hover:bg-brand-light hover:text-white active:scale-95 md:inline-flex"
+                  className="inline-flex h-9 items-center gap-1 rounded-full border border-brand-light/40 bg-brand-light/10 px-2.5 sm:px-3 font-body text-[11px] sm:text-[11.5px] font-extrabold text-ink transition-all duration-brand hover:bg-brand-light hover:text-white active:scale-95"
                   title="গাইড পেজ পরিচালনা"
                 >
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="h-3.5 w-3.5 text-brand-light">
                     <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
                     <path d="M14 2v6h6" />
                   </svg>
-                  গাইড
+                  <span className="hidden xs:inline">গাইড</span>
                 </button>
 
                 {/* এডিট বাটন */}

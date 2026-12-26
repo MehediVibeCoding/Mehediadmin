@@ -38,12 +38,17 @@ export async function updateSession(request: NextRequest) {
   );
 
   const { data } = await supabase.auth.getClaims();
-  const email = data?.claims?.email;
+  const email = typeof data?.claims?.email === 'string' ? data.claims.email.trim().toLowerCase() : '';
+  const adminEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
 
   const isLoginPage = request.nextUrl.pathname.startsWith('/login');
-  const isAdmin = !!email && email === process.env.ADMIN_EMAIL;
+  const isApiRoute = request.nextUrl.pathname.startsWith('/api/');
+  const isAdmin = !!email && !!adminEmail && email === adminEmail;
 
   if (!isAdmin && !isLoginPage) {
+    if (isApiRoute) {
+      return NextResponse.json({ error: 'unauthorized' }, { status: 401, headers: { 'Cache-Control': 'private, no-store' } });
+    }
     const url = request.nextUrl.clone();
     url.pathname = '/login';
     return NextResponse.redirect(url);

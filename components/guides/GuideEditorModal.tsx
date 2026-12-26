@@ -9,7 +9,7 @@
 
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { GuideBlock, GuidePage } from '@/types/guides';
 import { updateGuidePage, setGuidePagePublished, deleteGuidePage, listAllGuidePagesForLinking } from '@/app/actions/guidePages';
 import { useToast } from '@/components/admin/Toast';
@@ -39,6 +39,7 @@ export default function GuideEditorModal({ page, onClose, onSaved }: { page: Gui
   const [publishing, setPublishing] = useState(false);
   const [delAsk, setDelAsk] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [dirtyAsk, setDirtyAsk] = useState(false);
 
   const [pasteText, setPasteText] = useState('');
   const [lastParse, setLastParse] = useState<ParsedGuideContent | null>(null);
@@ -60,6 +61,14 @@ export default function GuideEditorModal({ page, onClose, onSaved }: { page: Gui
       target_keywords: keywords.split(',').map((s) => s.trim()).filter(Boolean),
       blocks,
     };
+  }
+
+  const initialSnapshot = useRef(JSON.stringify(currentPayload()));
+  const isDirty = JSON.stringify(currentPayload()) !== initialSnapshot.current;
+
+  function requestClose() {
+    if (isDirty && !saving && !publishing) { setDirtyAsk(true); return; }
+    onClose();
   }
 
   function handleParse() {
@@ -151,7 +160,7 @@ export default function GuideEditorModal({ page, onClose, onSaved }: { page: Gui
     <LinkablePagesProvider value={linkablePages}>
       <div
         className="animate-soft-fade-in fixed inset-0 z-[110] flex items-end justify-center bg-ink/45 backdrop-blur-[3px] md:items-center md:p-5"
-        onClick={(e) => e.target === e.currentTarget && onClose()}
+        onClick={(e) => e.target === e.currentTarget && !saving && !publishing && requestClose()}
       >
         <div className="animate-sheet-up flex max-h-[96dvh] w-full max-w-3xl flex-col overflow-hidden rounded-t-[30px] bg-white shadow-[0_-12px_50px_rgba(26,26,26,0.22)] md:max-h-[92dvh] md:rounded-[28px] md:shadow-[0_24px_70px_rgba(26,26,26,0.28)]">
           {/* ══ হেডার + ট্যাব (আটকে থাকে) ══ */}
@@ -171,7 +180,7 @@ export default function GuideEditorModal({ page, onClose, onSaved }: { page: Gui
               </div>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={requestClose}
                 aria-label="বন্ধ করুন"
                 className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white text-ink shadow-sh1 transition-all duration-brand hover:bg-border-base active:scale-90"
               >
@@ -324,6 +333,15 @@ export default function GuideEditorModal({ page, onClose, onSaved }: { page: Gui
           busy={deleting}
           onConfirm={handleDelete}
           onCancel={() => setDelAsk(false)}
+        />
+      )}
+      {dirtyAsk && (
+        <ConfirmDialog
+          title="অসংরক্ষিত পরিবর্তন আছে"
+          message="গাইড পেজে আপনার করা পরিবর্তনগুলো সেভ করা হয়নি। বন্ধ করলে এগুলো হারিয়ে যাবে।"
+          confirmLabel="হ্যাঁ, বন্ধ করুন"
+          onConfirm={() => { setDirtyAsk(false); onClose(); }}
+          onCancel={() => setDirtyAsk(false)}
         />
       )}
     </LinkablePagesProvider>

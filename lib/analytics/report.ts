@@ -1,5 +1,5 @@
 import 'server-only';
-import { unstable_cache } from 'next/cache';
+import { revalidateTag, unstable_cache } from 'next/cache';
 import { createServiceRoleClient } from '@/lib/supabase/server';
 import { ga4BatchReports, ga4Configured, ga4Realtime, readRows, Ga4Error, type Ga4ReportResponse } from './google';
 import { cloudflareConfigured, fetchCloudflareReport, CloudflareError } from './cloudflare';
@@ -143,7 +143,7 @@ async function buildGa4Report(start: string, end: string): Promise<Ga4Report> {
         dimensions: [{ name: 'pagePath' }],
         metrics: [{ name: 'screenPageViews' }, { name: 'activeUsers' }],
         orderBys: [{ metric: { metricName: 'screenPageViews' }, desc: true }],
-        limit: 120,
+        limit: 500,
       },
       {
         dateRanges,
@@ -232,8 +232,8 @@ async function buildGa4Report(start: string, end: string): Promise<Ga4Report> {
 }
 
 // ── ক্যাশড সংস্করণ (ব্যর্থ হলে throw করে → ব্যর্থতা ক্যাশ হয় না) ──
-const cachedGa4 = unstable_cache(buildGa4Report, [CACHE_VERSION, 'ga4-report'], { revalidate: CACHE_SECONDS });
-const cachedCloudflare = unstable_cache(fetchCloudflareReport, [CACHE_VERSION, 'cf-report'], { revalidate: CACHE_SECONDS });
+const cachedGa4 = unstable_cache(buildGa4Report, [CACHE_VERSION, 'ga4-report'], { revalidate: CACHE_SECONDS, tags: ['analytics'] });
+const cachedCloudflare = unstable_cache(fetchCloudflareReport, [CACHE_VERSION, 'cf-report'], { revalidate: CACHE_SECONDS, tags: ['analytics'] });
 
 function ga4Hint(e: unknown): SourceStatus {
   const message = e instanceof Error ? e.message : String(e);
@@ -267,6 +267,7 @@ const notConfigured = (hint: string): SourceStatus => ({ configured: false, ok: 
 
 export async function loadTrafficData(range: TrafficRange, fresh = false): Promise<TrafficData> {
   const { start, end } = range;
+  if (fresh) revalidateTag('analytics');
 
   const ga4Promise: Promise<{ data: Ga4Report | null; status: SourceStatus }> = ga4Configured()
     ? (fresh ? buildGa4Report(start, end) : cachedGa4(start, end))

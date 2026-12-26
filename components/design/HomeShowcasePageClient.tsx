@@ -965,8 +965,6 @@ export default function HomeShowcasePageClient({ config, categories, collectionC
       showToast('✅ ডিফল্টে রিসেট হয়েছে');
       setConfirmReset(false);
       router.refresh();
-      // রিসেটের পর ফর্মেও ডিফল্ট দেখাতে সার্ভারের রিফ্রেশ-করা ডেটা আসা পর্যন্ত পেজ নতুন করে লোড
-      window.location.reload();
     } catch {
       showToast('❌ ব্যর্থ হয়েছে, আবার চেষ্টা করুন');
     } finally {
@@ -1125,8 +1123,11 @@ export default function HomeShowcasePageClient({ config, categories, collectionC
       </div>
 
       {/* ══ ৫. স্থায়ী সেভ বার — স্ক্রল করলেও নিচে লেগে থাকে (মোবাইলে আঙুলের নাগালে) ══ */}
-      <div className="sticky bottom-3 z-20 mt-4">
-        <div className="flex items-center gap-3 rounded-full border border-white/90 bg-white/95 p-2 pl-4 shadow-sh2 backdrop-blur">
+      <div
+        className="hide-when-modal fixed inset-x-3 z-[45] mx-auto max-w-[420px] lg:static lg:mb-4 lg:max-w-none"
+        style={{ bottom: 'calc(88px + env(safe-area-inset-bottom, 0px))' }}
+      >
+        <div className="flex items-center gap-3 rounded-full border border-white/90 bg-white p-2 pl-4 shadow-sh2">
           <div className="min-w-0 flex-1 font-body text-[12px] font-extrabold">
             {uploads > 0 ? (
               <span className="text-muted">ছবি আপলোড চলছে...</span>

@@ -10,8 +10,11 @@ import { revalidateVangcurCatalog } from '@/lib/revalidateVangcurCatalog';
 import { getUddoogSetting, setUddoogSetting } from '@/lib/uddoogSync';
 import { ensureProductImages } from '@/lib/uddoogImages';
 import { resolveUddoogAssetUrl } from '@/lib/uddoog';
+import { getCategories } from '@/app/actions/categories';
 import { CONTENT_COLUMNS, JOBS, contentHash, getAiConfig, getKeyStatuses, processBatchSteps } from '@/lib/aiContent/pipeline';
-import { cloudflareJson, getGeminiKeys, listGeminiModels, pickModels, tavilySearch } from '@/lib/aiContent/providers';
+import { normalizeDraft } from '@/lib/aiContent/checks';
+import { cloudflareJson, geminiJson, getGeminiKeys, listGeminiModels, pickModels, tavilySearch } from '@/lib/aiContent/providers';
+import { REVISE_SYSTEM } from '@/lib/aiContent/rules';
 import type { AiConfig, AiKeyStatus, AiPause, Flag, Note, ProductContent, SearchHit, StepResult } from '@/lib/aiContent/types';
 
 type Result = { ok: boolean; message: string };
@@ -152,6 +155,53 @@ export async function saveAiDraft(id: number, draft: ProductContent): Promise<Re
   return error ? { ok: false, message: error.message } : { ok: true, message: 'খসড়া সেভ হয়েছে' };
 }
 
+/** অনুমোদন পেজের AI চ্যাট/নির্দেশনা — বিদ্যমান research বজায় রেখে নির্দিষ্ট ফিল্ড রিভাইজ করে */
+export async function reviseAiWithNote(productId: number, instruction: string): Promise<Result & { draft?: ProductContent }> {
+  await requireAdmin();
+  const note = String(instruction || '').trim();
+  if (!note) return { ok: false, message: 'নির্দেশনা লিখুন' };
+  const db = createServiceRoleClient();
+  const [{ data: job }, { data: product }] = await Promise.all([
+    db.from(JOBS).select('draft, research').eq('product_id', productId).maybeSingle(),
+    db.from('custom_products').select('warranty').eq('id', productId).maybeSingle(),
+  ]);
+  if (!job?.draft) return { ok: false, message: 'আগের কোনো খসড়া পাওয়া যায়নি' };
+  const keys = getGeminiKeys();
+  if (!keys.length) return { ok: false, message: 'GEMINI_API_KEY সেট করা নেই' };
+  const cfg = await getAiConfig();
+  const availableCats = await getCategories();
+  const validCatIds = availableCats.filter((c) => c.id !== 'all').map((c) => c.id);
+  const models = pickModels(await listGeminiModels(keys[0].key, true).catch(() => []), cfg.model1, cfg.model2);
+  const model = models[0] || 'gemini-2.5-flash';
+
+  const userPrompt = [
+    `<PREVIOUS_DRAFT>\n${JSON.stringify(job.draft)}\n</PREVIOUS_DRAFT>`,
+    `<INSTRUCTION>\n${note}\n</INSTRUCTION>`,
+  ].join('\n\n');
+
+  let raw: Record<string, unknown> | null = null;
+  for (const k of keys) {
+    try {
+      raw = await geminiJson(model, REVISE_SYSTEM, userPrompt, 60_000, k.key);
+      if (raw) break;
+    } catch {
+      // পরের কী দিয়ে চেষ্টা
+    }
+  }
+  if (!raw) return { ok: false, message: 'AI দিয়ে রিভিশন সম্পন্ন করা যায়নি' };
+  const nextDraft = normalizeDraft({ ...job.draft, ...raw }, String(product?.warranty || ''), validCatIds);
+  if (raw.name) nextDraft.name = String(raw.name);
+  if (Array.isArray(raw.cats) && raw.cats.length) nextDraft.cats = raw.cats.map(String);
+  const { error } = await db.from(JOBS).update({
+    draft: nextDraft,
+    status: 'ready',
+    error: null,
+    updated_at: new Date().toISOString(),
+  }).eq('product_id', productId);
+  if (error) return { ok: false, message: error.message };
+  return { ok: true, message: 'নির্দেশনা অনুযায়ী রিভাইজ হয়েছে', draft: nextDraft };
+}
+
 function afterWrite(id?: number) {
   revalidatePath('/products');
   invalidateProductsData();
@@ -166,7 +216,7 @@ async function applyDraft(id: number, force: boolean): Promise<Result & { needsF
     const db = createServiceRoleClient();
     const [{ data: job }, { data: product }] = await Promise.all([
       db.from(JOBS).select('status, draft, base_hash').eq('product_id', id).maybeSingle(),
-      db.from('custom_products').select(`${CONTENT_COLUMNS}, price, is_hidden`).eq('id', id).maybeSingle(),
+      db.from('custom_products').select(`${CONTENT_COLUMNS}, name, cats, color_name, color_swatch, price, is_hidden`).eq('id', id).maybeSingle(),
     ]);
     if (!job?.draft || job.status !== 'ready' || !product) return { ok: false, message: 'প্রকাশ করার মতো খসড়া নেই' };
     const { price, is_hidden: hidden, ...current } = product as unknown as Record<string, unknown>;
@@ -183,6 +233,14 @@ async function applyDraft(id: number, force: boolean): Promise<Result & { needsF
       if (k === 'old' && Number(current.old) > Number(price)) continue;
       update[k] = v;
     }
+    const d = job.draft as ProductContent;
+    if (d.name && d.name !== current.name) update.name = d.name;
+    if (d.cats && Array.isArray(d.cats) && d.cats.length) {
+      update.cats = d.cats;
+      update.cat = d.cats[0];
+    }
+    if (d.color_name && !current.color_name) update.color_name = d.color_name;
+    if (d.color_swatch && !current.color_swatch) update.color_swatch = d.color_swatch;
     if (hidden) {
       // ছবি ছাড়া কোনো প্রোডাক্ট সাইটে যাবে না
       if (!(await ensureProductImages(id))) return { ok: false, message: 'ছবি আনা যায়নি, একটু পরে আবার চেষ্টা করুন' };
@@ -207,7 +265,7 @@ export async function publishAi(id: number, force = false): Promise<Result & { n
 /** সবুজ চিহ্নের সব খসড়া। হাতে বদলানো প্রোডাক্ট বাদ যায়; লাইভ সাইটের জন্য একবারই জানানো হয় */
 export async function publishAllGreen(): Promise<Result> {
   await requireAdmin();
-  const { data, error } = await createServiceRoleClient().from(JOBS).select('product_id').eq('status', 'ready').eq('flag', 'green').limit(50);
+  const { data, error } = await createServiceRoleClient().from(JOBS).select('product_id').eq('status', 'ready').eq('flag', 'green').limit(10);
   if (error) return { ok: false, message: error.message };
   let done = 0;
   for (const j of data || []) if ((await applyDraft(Number(j.product_id), false)).ok) done++;

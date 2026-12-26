@@ -9,6 +9,10 @@ export interface AiConfig {
 
 export interface ProductContent {
   name_bn: string;
+  name?: string;
+  cats?: string[];
+  color_name?: string;
+  color_swatch?: string;
   desc_text: string;
   features: string[];
   specs: Record<string, string>;

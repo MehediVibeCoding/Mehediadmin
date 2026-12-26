@@ -41,12 +41,13 @@ export async function syncConfirmedOrderToSheet(order: Order): Promise<void> {
     // legacy proxy Google Apps Script-কে 'text/plain' দিয়ে কল করত (Apps
     // Script-এর CORS preflight এড়াতে) — Script-এর doPost() ঠিক এই
     // content-type-এ raw JSON string আশা করে, তাই এখানেও একই রাখা হলো।
-    await fetch(url, {
+    const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain' },
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(10_000),
     });
+    if (!res.ok) console.warn('Google Sheet sync HTTP ব্যর্থ:', res.status);
   } catch (e) {
     // legacy-ও silently fail করত (.catch(()=>{})) — এই sync ব্যর্থ হলে
     // অর্ডারের মূল স্ট্যাটাস-আপডেট আটকাবে না, শুধু সার্ভার লগে নোট থাকবে।
