@@ -6,7 +6,7 @@ import { ensureProductImages } from '@/lib/uddoogImages';
 import { getCategories } from '@/app/actions/categories';
 import { checkDraft, normalizeDraft, oldPrice } from './checks';
 import {
-  AUDITOR_MODEL, ProviderError, cloudflareJson, geminiJson, getGeminiKeys, listGeminiModels, pickModels, tavilySearch, type GeminiImagePart, type GeminiKeyEntry,
+  ProviderError, auditorJson, geminiJson, getAuditors, getGeminiKeys, listGeminiModels, pickModels, tavilyResearch, type AuditorEntry, type GeminiImagePart, type GeminiKeyEntry,
 } from './providers';
 import { AUDITOR_SYSTEM, DEFAULT_RULES, WRITER_SYSTEM } from './rules';
 import type { AiConfig, AiKeyStatus, AiPause, Flag, Note, ProductContent, SearchHit, StepResult } from './types';
@@ -71,6 +71,21 @@ async function loadSource(productId: number) {
 const sourceBlock = (supplier: string, hits: SearchHit[]) =>
   `<SUPPLIER>\n${supplier}\n</SUPPLIER>\n<WEB>\n${hits.map((h) => `[${h.url}] ${h.title}\n${h.content}`).join('\n\n') || 'নেই'}\n</WEB>`;
 
+/** অডিটরের জন্য ছোট সংস্করণ: Groq ফ্রিতে মিনিটে ~8K টোকেনের সীমা, তাই ওয়েবের অংশ ছাঁটা (লেখক পুরোটাই পায়) */
+const AUDIT_SUPPLIER_CHARS = 5000;
+const AUDIT_WEB_CHARS = 3500;
+const auditSourceBlock = (supplier: string, hits: SearchHit[]) => {
+  let left = AUDIT_WEB_CHARS;
+  const kept: SearchHit[] = [];
+  for (const h of hits) {
+    if (left < 200) break;
+    const content = h.content.slice(0, Math.min(600, left));
+    left -= content.length;
+    kept.push({ ...h, content });
+  }
+  return sourceBlock(supplier.slice(0, AUDIT_SUPPLIER_CHARS), kept);
+};
+
 const flagOf = (notes: Note[]): Flag => (notes.some((n) => n.level === 'red') ? 'red' : notes.some((n) => !/বক্সের তথ্য|দুই রকম/.test(n.text)) ? 'yellow' : 'green');
 
 /** একটা প্রোডাক্টে সর্বোচ্চ কতবার চেষ্টা; এরপর থামিয়ে পরেরটায় যাওয়া হয় */
@@ -120,8 +135,10 @@ type PauseMap = Record<string, PauseEntry>;
 const KEY_PAUSES = 'ai_key_pauses';
 let pauseMutex = Promise.resolve();
 
-async function loadKeyPauses(): Promise<PauseMap> {
-  const raw = await getUddoogSetting<PauseMap>(KEY_PAUSES, {});
+const AUDITOR_PAUSES = 'ai_auditor_pauses';
+
+async function loadKeyPauses(store = KEY_PAUSES): Promise<PauseMap> {
+  const raw = await getUddoogSetting<PauseMap>(store, {});
   const now = Date.now();
   const out: PauseMap = {};
   for (const [id, p] of Object.entries(raw || {})) {
@@ -130,12 +147,12 @@ async function loadKeyPauses(): Promise<PauseMap> {
   return out;
 }
 
-async function markKeyPaused(id: string, kind: PauseEntry['kind'], waitMs: number, error?: string): Promise<PauseMap> {
+async function markKeyPaused(id: string, kind: PauseEntry['kind'], waitMs: number, error?: string, store = KEY_PAUSES): Promise<PauseMap> {
   let latest: PauseMap = {};
   pauseMutex = pauseMutex.then(async () => {
-    const cur = await loadKeyPauses();
+    const cur = await loadKeyPauses(store);
     cur[id] = { until: new Date(Date.now() + waitMs).toISOString(), kind, ...(error ? { error: error.slice(0, 140) } : {}) };
-    await setUddoogSetting(KEY_PAUSES, cur);
+    await setUddoogSetting(store, cur);
     latest = cur;
   }).catch(() => {});
   await pauseMutex;
@@ -198,7 +215,7 @@ async function writeStep(
     hits = [];
     if (cfg.search) {
       try {
-        hits = await tavilySearch(`${product.name} specifications price in Bangladesh`);
+        hits = await tavilyResearch(String(product.name), preferredKeyIdx);
       } catch {
         hits = []; // সার্চ না হলেও সাপ্লায়ারের তথ্য দিয়ে লেখা চলবে
       }
@@ -300,6 +317,46 @@ async function writeStep(
   return { state: 'worked', message: `লেখা হয়েছে (${usedKeyLabel}): ${product.name}` };
 }
 
+/** অডিটর পুল থেকে পালা করে একজনকে দিয়ে অডিট; সীমা শেষ বা সমস্যা হলে পরের জন */
+async function runAudit(productId: number, system: string, user: string, deadline: number): Promise<{ result: Record<string, unknown>; tag: string }> {
+  const auditors = getAuditors();
+  if (!auditors.length) throw new ProviderError('কোনো অডিটর চাবি সেট করা নেই (GROQ_API_KEY বা CF_AI_*)');
+  const start = productId % auditors.length;
+  const order: AuditorEntry[] = auditors.map((_, i) => auditors[(start + i) % auditors.length]);
+  const pauses = await loadKeyPauses(AUDITOR_PAUSES);
+  let lastError = '';
+  let tried = 0;
+  for (const a of order) {
+    if (pauses[a.id]) continue;
+    const left = deadline - Date.now();
+    if (left < 8000) break;
+    tried++;
+    try {
+      const result = await auditorJson(a, system, user, Math.min(left, 90_000));
+      return { result, tag: `${a.model} (${a.label})` };
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      lastError = `[${a.label}] ${msg}`;
+      if (!(e instanceof ProviderError)) continue;
+      if (e.status === 429) {
+        const wait = e.daily ? Math.min(Math.max(e.retryMs || 3_600_000, 60_000), 24 * 3_600_000) : Math.min(Math.max(e.retryMs || 60_000, 20_000), 10 * 60_000);
+        await markKeyPaused(a.id, e.daily ? 'day' : 'minute', wait, msg, AUDITOR_PAUSES);
+      } else if (e.status === 401 || e.status === 403) {
+        await markKeyPaused(a.id, 'error', 15 * 60_000, msg, AUDITOR_PAUSES);
+      } else if (e.status === 404) {
+        await markKeyPaused(a.id, 'error', 6 * 3_600_000, msg, AUDITOR_PAUSES); // ভুল মডেলের নাম
+      } else if (e.status === 400) {
+        await markKeyPaused(a.id, 'error', 15 * 60_000, msg, AUDITOR_PAUSES);
+      } else if (e.status === null || e.status >= 500) {
+        await markKeyPaused(a.id, 'minute', 2 * 60_000, msg, AUDITOR_PAUSES);
+      }
+      // 413 (অনুরোধ এই মডেলের জন্য বড়): পজ ছাড়াই পরের অডিটরে
+    }
+  }
+  // "HTTP 429" লেখা থাকলে লাইন নিজে ৫ মিনিট পরে আবার চেষ্টা করে
+  throw new ProviderError(tried ? `সব অডিটর ব্যর্থ। ${lastError}` : 'সব অডিটর এখন বিরতিতে (HTTP 429), একটু পরে আবার চেষ্টা হবে', tried ? null : 429);
+}
+
 async function auditStep(job: Job, deadline: number): Promise<StepResult> {
   const { product, supplier } = await loadSource(job.product_id);
   const hits = job.research || [];
@@ -308,9 +365,11 @@ async function auditStep(job: Job, deadline: number): Promise<StepResult> {
   if (opening(draft.desc_text) && (await otherOpenings(job.product_id, String(product.cat || ''))).some((o) => opening(o) === opening(draft.desc_text))) {
     notes.push({ level: 'yellow', text: 'হিরোর শুরুটা অন্য একটা প্রোডাক্টের মতো' });
   }
-  let auditor: string | null = AUDITOR_MODEL;
+  let auditor: string | null = null;
   try {
-    const r = await cloudflareJson(AUDITOR_SYSTEM, `${sourceBlock(supplier, hits)}\n<DRAFT>${JSON.stringify({ ...draft, specs: Object.fromEntries(Object.entries(draft.specs).filter(([k]) => k !== 'Warranty')) })}</DRAFT>`, deadline - Date.now());
+    const user = `${auditSourceBlock(supplier, hits)}\n<DRAFT>${JSON.stringify({ ...draft, specs: Object.fromEntries(Object.entries(draft.specs).filter(([k]) => k !== 'Warranty')) })}</DRAFT>`;
+    const { result: r, tag } = await runAudit(job.product_id, AUDITOR_SYSTEM, user, deadline);
+    auditor = tag;
     const items = (v: unknown) => (Array.isArray(v) ? v.map((x) => {
       if (!x || typeof x !== 'object') return String(x ?? '').slice(0, 240);
       const o = x as { field?: string; issue?: string };
@@ -327,7 +386,7 @@ async function auditStep(job: Job, deadline: number): Promise<StepResult> {
     notes.push({ level: 'yellow', text: `অডিট হয়নি: ${e instanceof Error ? e.message.slice(0, 120) : ''}` });
   }
   await finish(job, notes, { auditor_model: auditor, attempts: 0 });
-  return { state: 'worked', message: `অডিট হয়েছে: ${product.name}` };
+  return { state: 'worked', message: `অডিট হয়েছে${auditor ? ` (${auditor})` : ''}: ${product.name}` };
 }
 
 function giveUpPatch(job: Job, reason: string): Record<string, unknown> {

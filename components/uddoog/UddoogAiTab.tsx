@@ -377,7 +377,7 @@ export default function UddoogAiTab({ onChanged }: { onChanged: () => void }) {
       {view === 'settings' ? (
         <div className="space-y-3">
           <div className={`${PANEL} divide-y divide-border-base/60`}>
-            <Switch on={config.search} onClick={() => setCfg({ search: !config.search })} label="ওয়েব সার্চ" sub="Tavily দিয়ে প্রোডাক্টের তথ্য খোঁজা (প্রতি প্রোডাক্টে ১ ক্রেডিট)" />
+            <Switch on={config.search} onClick={() => setCfg({ search: !config.search })} label="ওয়েব সার্চ" sub="Tavily দিয়ে ৪ অ্যাঙ্গেলে প্রোডাক্টের তথ্য খোঁজা (প্রতি প্রোডাক্টে ৪ ক্রেডিট)" />
             <Switch on={config.audit} onClick={() => setCfg({ audit: !config.audit })} label="দ্বিতীয় AI দিয়ে অডিট" sub="বন্ধ করলে শুধু কোডের যাচাই হবে" />
           </div>
           <div className={`${PANEL} space-y-3`}>

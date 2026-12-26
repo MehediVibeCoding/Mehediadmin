@@ -13,7 +13,7 @@ import { resolveUddoogAssetUrl } from '@/lib/uddoog';
 import { getCategories } from '@/app/actions/categories';
 import { CONTENT_COLUMNS, JOBS, contentHash, getAiConfig, getKeyStatuses, processBatchSteps } from '@/lib/aiContent/pipeline';
 import { normalizeDraft } from '@/lib/aiContent/checks';
-import { cloudflareJson, geminiJson, getGeminiKeys, listGeminiModels, pickModels, tavilySearch } from '@/lib/aiContent/providers';
+import { auditorJson, geminiJson, getAuditors, getGeminiKeys, getTavilyKeys, listGeminiModels, pickModels, tavilySearch } from '@/lib/aiContent/providers';
 import { REVISE_SYSTEM } from '@/lib/aiContent/rules';
 import type { AiConfig, AiKeyStatus, AiPause, Flag, Note, ProductContent, SearchHit, StepResult } from '@/lib/aiContent/types';
 
@@ -308,11 +308,15 @@ export async function testAiConnections(): Promise<{ name: string; ok: boolean; 
     : [run('Gemini', async () => { throw new Error('GEMINI_API_KEY সেট করা নেই'); })];
   return Promise.all([
     ...geminiTests,
-    run('Tavily সার্চ', async () => `${(await tavilySearch('Baseus power bank')).length}টা ফল এসেছে`),
-    run('Cloudflare অডিটর', async () => {
-      await cloudflareJson('Reply with JSON only.', 'Return {"ok":true}', 20000);
-      return 'GPT-OSS 120B চলছে';
-    }),
+    ...(getTavilyKeys().length
+      ? getTavilyKeys().map((k, i) => run(`সার্চ (${k.label})`, async () => `${(await tavilySearch('Baseus power bank', i, true)).length}টা ফল এসেছে`))
+      : [run('Tavily সার্চ', async () => { throw new Error('TAVILY_API_KEY সেট করা নেই'); })]),
+    ...(getAuditors().length
+      ? getAuditors().map((a) => run(`অডিটর (${a.label})`, async () => {
+          await auditorJson(a, 'Reply with JSON only.', 'Return {"ok":true}', 20000);
+          return `${a.model} চলছে`;
+        }))
+      : [run('অডিটর', async () => { throw new Error('GROQ_API_KEY (বা CF_AI_*) সেট করা নেই'); })]),
   ]);
 }
 
