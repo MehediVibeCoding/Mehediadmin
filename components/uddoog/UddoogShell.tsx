@@ -27,11 +27,16 @@ export default function UddoogShell({ initial }: { initial: UddoogOverview }) {
 
   useEffect(() => {
     refresh();
-    const t = setInterval(refresh, 30_000);
-    return () => clearInterval(t);
+    const t = setInterval(() => {
+      if (document.visibilityState === 'visible') refresh();
+    }, 30_000);
+    const onVis = () => { if (document.visibilityState === 'visible') refresh(); };
+    document.addEventListener('visibilitychange', onVis);
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', onVis); };
   }, [refresh, section]);
 
   const pause = pulse?.pause;
+  const keys = pulse?.keys ?? [];
 
   return (
     <div className="space-y-3">
@@ -42,6 +47,17 @@ export default function UddoogShell({ initial }: { initial: UddoogOverview }) {
             <b className="block text-[13.5px] font-extrabold">{pause.kind === 'day' ? 'আজকের AI সীমা শেষ' : 'AI-এর মিনিটের সীমা শেষ'}</b>
             {pause.kind === 'day' ? `${clock(pause.until)}-এর দিকে নিজে থেকেই আবার চলবে।` : `${clock(pause.until)}-এ আবার চলবে, সাধারণত ১ থেকে ২ মিনিট।`}
           </div>
+        </div>
+      )}
+      {section === 'ai' && keys.length > 0 && (
+        <div className="flex flex-wrap gap-1.5 px-1">
+          {keys.map((k) => (
+            <span key={k.id} title={k.error || undefined}
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-body text-[11px] font-extrabold ${k.state === 'ok' ? 'bg-success/10 text-ink' : k.state === 'day' || k.state === 'error' ? 'bg-red-50 text-danger' : 'bg-amber-50 text-[#92400E]'}`}>
+              <span className={`h-1.5 w-1.5 rounded-full ${k.state === 'ok' ? 'bg-success' : k.state === 'day' || k.state === 'error' ? 'bg-danger' : 'bg-amber-500'}`} />
+              {k.label}{k.state === 'day' ? ' · আজ শেষ' : k.state === 'minute' && k.until ? ` · ${clock(k.until)}` : k.state === 'error' ? ' · ত্রুটি' : ''}
+            </span>
+          ))}
         </div>
       )}
 

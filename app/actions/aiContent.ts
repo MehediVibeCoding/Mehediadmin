@@ -10,9 +10,9 @@ import { revalidateVangcurCatalog } from '@/lib/revalidateVangcurCatalog';
 import { getUddoogSetting, setUddoogSetting } from '@/lib/uddoogSync';
 import { ensureProductImages } from '@/lib/uddoogImages';
 import { resolveUddoogAssetUrl } from '@/lib/uddoog';
-import { CONTENT_COLUMNS, JOBS, contentHash, getAiConfig, processNextStep } from '@/lib/aiContent/pipeline';
-import { cloudflareJson, listGeminiModels, pickModels, tavilySearch } from '@/lib/aiContent/providers';
-import type { AiConfig, AiPause, Flag, Note, ProductContent, SearchHit, StepResult } from '@/lib/aiContent/types';
+import { CONTENT_COLUMNS, JOBS, contentHash, getAiConfig, getKeyStatuses, processBatchSteps } from '@/lib/aiContent/pipeline';
+import { cloudflareJson, getGeminiKeys, listGeminiModels, pickModels, tavilySearch } from '@/lib/aiContent/providers';
+import type { AiConfig, AiKeyStatus, AiPause, Flag, Note, ProductContent, SearchHit, StepResult } from '@/lib/aiContent/types';
 
 type Result = { ok: boolean; message: string };
 const fail = (e: unknown): Result => ({ ok: false, message: e instanceof Error ? e.message : String(e) });
@@ -127,7 +127,7 @@ export async function removeAiJob(id: number): Promise<Result> {
 
 export async function runAiStep(): Promise<StepResult> {
   await requireAdmin();
-  return processNextStep();
+  return processBatchSteps(3);
 }
 
 export async function getAiDetail(id: number): Promise<AiDetail | null> {
@@ -238,12 +238,18 @@ export async function testAiConnections(): Promise<{ name: string; ok: boolean; 
       return { name, ok: false, detail: e instanceof Error ? e.message.slice(0, 200) : String(e) };
     }
   };
+  const keys = getGeminiKeys();
+  const geminiTests = keys.length
+    ? keys.map((k) =>
+        run(`Gemini (${k.label})`, async () => {
+          const m = pickModels(await listGeminiModels(k.key, false), cfg.model1, cfg.model2);
+          if (!m.length) throw new Error('চাবি ঠিক আছে, কিন্তু helium/hydrogen তালিকায় নেই');
+          return `লিখবে: ${m.join(' → ')}`;
+        }),
+      )
+    : [run('Gemini', async () => { throw new Error('GEMINI_API_KEY সেট করা নেই'); })];
   return Promise.all([
-    run('Gemini', async () => {
-      const m = pickModels(await listGeminiModels(), cfg.model1, cfg.model2);
-      if (!m.length) throw new Error('চাবি ঠিক আছে, কিন্তু helium/hydrogen তালিকায় নেই');
-      return `লিখবে: ${m.join(' → ')}`;
-    }),
+    ...geminiTests,
     run('Tavily সার্চ', async () => `${(await tavilySearch('Baseus power bank')).length}টা ফল এসেছে`),
     run('Cloudflare অডিটর', async () => {
       await cloudflareJson('Reply with JSON only.', 'Return {"ok":true}', 20000);
@@ -252,14 +258,15 @@ export async function testAiConnections(): Promise<{ name: string; ok: boolean; 
   ]);
 }
 
-export interface UddoogPulse { pause: AiPause | null; paused: boolean; auto: boolean; ready: number; waiting: number; failed: number }
+export interface UddoogPulse { pause: AiPause | null; paused: boolean; keys: AiKeyStatus[]; auto: boolean; ready: number; waiting: number; failed: number }
 
 /** পেজের ওপরের "এক নজরে" অংশের হালকা সারাংশ */
 export async function getUddoogPulse(): Promise<UddoogPulse> {
   await requireAdmin();
-  const [config, { data }] = await Promise.all([getAiConfig(), createServiceRoleClient().from(JOBS).select('status')]);
+  const [config, keys, { data }] = await Promise.all([getAiConfig(), getKeyStatuses(), createServiceRoleClient().from(JOBS).select('status')]);
   const [until, info] = await Promise.all([getUddoogSetting<string | null>('ai_pause_until', null), getUddoogSetting<AiPause | null>('ai_pause', null)]);
-  const paused = !!until && Date.parse(until) > Date.now();
+  const allKeysPaused = keys.length > 0 && keys.every((k) => k.state !== 'ok');
+  const paused = allKeysPaused && !!until && Date.parse(until) > Date.now();
   const n = (...s: string[]) => (data || []).filter((r) => s.includes(r.status)).length;
-  return { pause: paused && until ? { until, kind: info?.kind === 'day' ? 'day' : 'minute' } : null, paused, auto: config.auto, ready: n('ready'), waiting: n('queued', 'written'), failed: n('failed') };
+  return { pause: paused && until ? { until, kind: info?.kind === 'day' ? 'day' : 'minute' } : null, paused, keys, auto: config.auto, ready: n('ready'), waiting: n('queued', 'written'), failed: n('failed') };
 }

@@ -29,5 +29,6 @@ export interface SearchHit { title: string; url: string; content: string }
 export type Flag = 'green' | 'yellow' | 'red';
 export interface Note { level: 'red' | 'yellow'; text: string }
 export interface AiPause { until: string; kind: 'minute' | 'day' }
+export interface AiKeyStatus { id: string; label: string; state: 'ok' | 'minute' | 'day' | 'error'; until?: string; error?: string }
 export type StepState = 'worked' | 'idle' | 'paused' | 'error';
 export interface StepResult { state: StepState; message: string }
