@@ -7,6 +7,7 @@ import { createServiceRoleClient } from '@/lib/supabase/server';
 import { requireAdmin } from '@/lib/auth-guard';
 import { DEFAULT_CATEGORIES, type CategoryOption } from '@/lib/constants/categories';
 import { sanitizeIcon } from '@/lib/sanitizeIcon';
+import { sanitizeInput } from '@/lib/security';
 
 const SETTING_KEY = 'vc_categories';
 
@@ -51,14 +52,11 @@ async function persistCategories(cats: CategoryOption[]): Promise<void> {
   const { error: upsertError } = await supabase
     .from('store_settings')
     .upsert({ setting_key: SETTING_KEY, setting_value: JSON.stringify(cats) }, { onConflict: 'setting_key' });
-  if (upsertError) {
-    await supabase.from('store_settings').delete().eq('setting_key', SETTING_KEY);
-    await supabase.from('store_settings').insert({ setting_key: SETTING_KEY, setting_value: JSON.stringify(cats) });
-  }
+  if (upsertError) throw new Error('ক্যাটাগরি সেভ ব্যর্থ: ' + upsertError.message);
   revalidatePath('/design/categories');
   revalidatePath('/products'); // Products-এর ক্যাটাগরি dropdown/ফিল্টার এর উপর নির্ভরশীল
   // 🔒 A4 ফিক্স — ব্যাকগ্রাউন্ডে পাঠানো হচ্ছে, সেভ বাটন অকারণে কয়েক সেকেন্ড আটকে থাকবে না
-  after(() => { revalidateVangcurCatalog(); });
+  after(async () => { await revalidateVangcurCatalog(); });
 }
 
 export interface CategoryActionResult {
@@ -70,11 +68,12 @@ export interface CategoryActionResult {
 export async function addCategory(input: { id: string; name: string; icon: string }): Promise<CategoryActionResult> {
   await requireAdmin();
   const id = input.id.trim().toLowerCase().replace(/\s/g, '');
-  const name = input.name.trim();
+  const name = sanitizeInput(input.name);
   const icon = cleanIcon(input.icon);
 
   if (!name) return { ok: false, message: 'ক্যাটাগরির নাম দিন' };
   if (!id) return { ok: false, message: 'ক্যাটাগরির ID দিন' };
+  if (!/^[a-z0-9-]+$/.test(id)) return { ok: false, message: 'ID-তে শুধু ছোট হাতের ইংরেজি অক্ষর, সংখ্যা ও - চলবে' };
 
   const cats = await getCategories();
   if (cats.find((c) => c.id === id)) {
@@ -91,7 +90,7 @@ export async function updateCategory(
   input: { name: string; icon: string }
 ): Promise<CategoryActionResult> {
   await requireAdmin();
-  const name = input.name.trim();
+  const name = sanitizeInput(input.name);
   const icon = cleanIcon(input.icon);
   if (!name) return { ok: false, message: 'ক্যাটাগরির নাম দিন' };
 

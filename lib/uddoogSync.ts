@@ -40,8 +40,10 @@ async function logRun(kind: 'catalog' | 'stock', ok: boolean, summary: Record<st
   const supabase = createServiceRoleClient();
   await supabase.from(RUNS).insert({ kind, ok, summary });
   // ৩০ দিনের পুরনো লগ মুছে ফেলা (টেবিল ছোট রাখতে)
-  const cutoff = new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString();
-  await supabase.from(RUNS).delete().lt('created_at', cutoff);
+  if (Math.random() < 0.05) {
+    const cutoff = new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString();
+    await supabase.from(RUNS).delete().lt('created_at', cutoff);
+  }
 }
 
 export async function logFailedRun(kind: 'catalog' | 'stock', message: string): Promise<void> {
@@ -197,6 +199,7 @@ export async function applyStockSyncCore(): Promise<StockSyncSummary> {
   let skippedConflict = 0;
   const changes: { id: number; before: number; after: number }[] = [];
   const linkUpdates: { id: number; uddoogStock: number | null; siteStock: number }[] = [];
+  const stockLogs: { product_id: number; change_qty: number; reason: string; changed_by: string }[] = [];
 
   const active = links.filter((l) => l.stock_sync);
   for (const link of active) {
@@ -227,15 +230,14 @@ export async function applyStockSyncCore(): Promise<StockSyncSummary> {
       skippedConflict++;
       continue;
     }
-    await supabase.from('stock_logs').insert({
-      product_id: link.local_product_id,
-      change_qty: target - current,
-      reason: 'uddoog_sync',
-      changed_by: 'uddoog-sync',
-    });
+    stockLogs.push({ product_id: link.local_product_id, change_qty: target - current, reason: 'uddoog_sync', changed_by: 'uddoog-sync' });
     changed++;
     changes.push({ id: Number(link.local_product_id), before: current, after: target });
     linkUpdates.push({ id: Number(link.local_product_id), uddoogStock: cat.stock, siteStock: target });
+  }
+
+  for (let i = 0; i < stockLogs.length; i += 100) {
+    await supabase.from('stock_logs').insert(stockLogs.slice(i, i + 100));
   }
 
   const nowIso = new Date().toISOString();
@@ -252,15 +254,15 @@ export async function applyStockSyncCore(): Promise<StockSyncSummary> {
 
   if (changes.length) {
     invalidateProductsData();
-    after(() => {
+    after(async () => {
       if (changes.length > 30) {
-        revalidateVangcurCatalog();
+        await revalidateVangcurCatalog();
       } else {
-        revalidateVangcurCatalog(changes.map((c) => ({ productId: c.id, changeType: 'stock' as const })));
+        await revalidateVangcurCatalog(changes.map((c) => ({ productId: c.id, changeType: 'stock' as const })));
       }
-      for (const c of changes) {
-        if (c.before <= 0 && c.after > 0) void sendRestockSignal(c.id, c.after);
-      }
+      await Promise.allSettled(
+        changes.filter((c) => c.before <= 0 && c.after > 0).map((c) => sendRestockSignal(c.id, c.after))
+      );
     });
   }
 

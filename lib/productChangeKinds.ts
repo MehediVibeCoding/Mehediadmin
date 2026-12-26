@@ -27,7 +27,7 @@ for (const [type, keys] of Object.entries(GROUPS)) {
 function canon(v: unknown): string {
   const norm = (x: unknown): unknown => {
     if (x === undefined || x === null || x === '') return null;
-    if (typeof x === 'string' && x.trim() !== '' && Number.isFinite(Number(x))) return Number(x);
+    if (typeof x === 'string') { const t = x.trim(); return t === '' ? null : t; }
     if (Array.isArray(x)) return x.map(norm);
     if (typeof x === 'object') {
       const o = x as Record<string, unknown>;

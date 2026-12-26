@@ -88,12 +88,27 @@ export async function listGeminiModels(apiKey?: string, useCache = true): Promis
 export function pickModels(all: string[], model1: string, model2: string): string[] {
   const best = (word: string) =>
     all.filter((m) => m.includes(word) && !/image|tts|audio|live|embed/.test(m)).sort((a, b) => a.length - b.length)[0];
-  return Array.from(new Set([model1.trim() || best('helium'), model2.trim() || best('hydrogen')].filter(Boolean) as string[]));
+  const m1 = model1.trim() || best('helium') || best('gemini-2.5-flash') || best('flash') || 'gemini-2.5-flash';
+  const m2 = model2.trim() || best('hydrogen') || best('gemini-2.0-flash');
+  return Array.from(new Set([m1, m2].filter(Boolean) as string[]));
 }
 
-export async function geminiJson(model: string, system: string, user: string, timeoutMs: number, apiKey?: string) {
+export interface GeminiImagePart {
+  mimeType: string;
+  data: string;
+}
+
+export async function geminiJson(
+  model: string,
+  system: string,
+  user: string,
+  timeoutMs: number,
+  apiKey?: string,
+  images?: GeminiImagePart[],
+) {
   const key = apiKey || getGeminiKeys()[0]?.key;
   if (!key) throw new ProviderError('GEMINI_API_KEY সেট করা নেই');
+  const parts = [...(images || []).map((img) => ({ inlineData: img })), { text: user }];
   const j = await call(
     `${GEMINI}/models/${encodeURIComponent(model)}:generateContent`,
     {
@@ -101,7 +116,7 @@ export async function geminiJson(model: string, system: string, user: string, ti
       headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: system }] },
-        contents: [{ role: 'user', parts: [{ text: user }] }],
+        contents: [{ role: 'user', parts }],
         generationConfig: { responseMimeType: 'application/json' },
       }),
     },

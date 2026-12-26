@@ -23,6 +23,7 @@
 // ══════════════════════════════════════════════════════════════
 
 import type { CategoryOption } from '@/lib/constants/categories';
+import { lookupSwatch, normalizeHex } from '@/lib/colorSwatches';
 
 export interface ParsedProductData {
   name: string;
@@ -64,8 +65,11 @@ function bnToEn(s: string): string {
 function parsePrice(s: string): number {
   if (!s) return 0;
   const cleaned = bnToEn(s);
-  const m = cleaned.match(/[\d,]+/);
-  return m ? parseInt(m[0].replace(/,/g, '')) : 0;
+  const currencyMatch = cleaned.match(/(?:৳|tk\.?|taka|bdt|টাকা)\s*([\d,]+)/i) || cleaned.match(/([\d,]+)\s*(?:৳|tk\.?|taka|bdt|টাকা)/i);
+  if (currencyMatch) return parseInt(currencyMatch[1].replace(/,/g, ''), 10);
+  const nums = cleaned.match(/[\d,]+/g);
+  if (!nums) return 0;
+  return parseInt(nums[nums.length - 1].replace(/,/g, ''), 10);
 }
 
 function isBlank(l: string): boolean {
@@ -117,6 +121,8 @@ const ANCHOR_TESTS: { id: AnchorId; test: RegExp }[] = [
 function matchAnchor(line: string): { id: AnchorId } | null {
   const trimmed = line.trim();
   if (!trimmed) return null;
+  const hasColon = /[:：]/.test(trimmed);
+  if (!hasColon && (trimmed.length > 65 || /[।?!.]$/.test(trimmed))) return null;
   for (const { id, test } of ANCHOR_TESTS) {
     if (test.test(trimmed)) return { id };
   }
@@ -679,42 +685,10 @@ function findVal(lines: string[], keys: string[]): string {
 const HEX_WITH_HASH = /#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b/;
 const HEX_BARE = /\b[0-9a-fA-F]{6}\b/;
 
-function normalizeHex(h: string): string {
-  let v = h.replace('#', '').toUpperCase();
-  if (v.length === 3) v = v.split('').map((c) => c + c).join('');
-  return '#' + v;
-}
-
 function extractHex(s: string, allowBare: boolean): string {
   const cleaned = bnToEn(s);
   const m = cleaned.match(HEX_WITH_HASH) || (allowBare ? cleaned.match(HEX_BARE) : null);
   return m ? normalizeHex(m[0]) : '';
-}
-
-const KNOWN_SWATCHES: { keys: string[]; hex: string }[] = [
-  { keys: ['black', 'কালো', 'ব্ল্যাক'], hex: '#1A1A1A' },
-  { keys: ['white', 'সাদা', 'হোয়াইট'], hex: '#FFFFFF' },
-  { keys: ['silver', 'সিলভার', 'রুপালি'], hex: '#C0C0C0' },
-  { keys: ['gray', 'grey', 'ধূসর', 'গ্রে'], hex: '#9CA3AF' },
-  { keys: ['red', 'লাল', 'রেড'], hex: '#E53935' },
-  { keys: ['blue', 'নীল', 'ব্লু'], hex: '#1E88E5' },
-  { keys: ['green', 'সবুজ', 'গ্রিন'], hex: '#43A047' },
-  { keys: ['yellow', 'হলুদ', 'ইয়েলো'], hex: '#FDD835' },
-  { keys: ['orange', 'কমলা', 'অরেঞ্জ'], hex: '#FB8C00' },
-  { keys: ['pink', 'গোলাপি', 'পিংক'], hex: '#F48FB1' },
-  { keys: ['purple', 'বেগুনি', 'পার্পল'], hex: '#8E24AA' },
-  { keys: ['brown', 'বাদামি', 'ব্রাউন'], hex: '#795548' },
-  { keys: ['gold', 'golden', 'সোনালি', 'গোল্ড'], hex: '#D4AF37' },
-  { keys: ['beige', 'বেইজ'], hex: '#E6DACF' },
-];
-
-function lookupSwatch(name: string): string {
-  const n = name.trim().toLowerCase();
-  if (!n) return '';
-  for (const { keys, hex } of KNOWN_SWATCHES) {
-    if (keys.some((k) => n === k || n.endsWith(' ' + k))) return hex;
-  }
-  return '';
 }
 
 function resolveColor(nameRaw: string, swatchRaw: string): { name: string; swatch: string } {
@@ -803,7 +777,7 @@ export function smartParse(raw: string, categories: CategoryOption[] = []): Pars
   const priceRaw = findVal(lines, ['বর্তমান মূল্য', 'Price', 'মূল্য', 'দাম', 'Current Price', 'বর্তমান দাম']);
   const price = parsePrice(priceRaw);
   const oldRaw = findVal(lines, ['পুরনো মূল্য', 'Old Price', 'আগের মূল্য', 'পুরানো মূল্য', 'পুরনো দাম', 'Original Price']);
-  const old = parsePrice(oldRaw) || Math.round(price * 1.3);
+  const old = parsePrice(oldRaw);
 
   const ratingRaw = findVal(lines, ['রেটিং', 'Rating', 'রেটিং (1-5)', 'Rate']);
   let rating = parseFloat(bnToEn(ratingRaw)) || 4.5;

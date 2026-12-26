@@ -24,11 +24,32 @@ export function sanitizeInput(value: unknown): string {
   // <script>/<style> ট্যাগ তাদের ভেতরের কনটেন্টসহ পুরোপুরি বাদ
   const withoutScripts = str.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, '');
   // বাকি সব HTML ট্যাগ সরাও, ভেতরের টেক্সট রেখে দাও
-  const withoutTags = withoutScripts.replace(/<[^>]*>/g, '');
+  const withoutTags = withoutScripts.replace(/<\/?[a-zA-Z!/?][^>]*>/g, '');
   return withoutTags.trim();
 }
 
 // একই fields-এর array (features, FAQ answers ইত্যাদি) sanitize করতে
 export function sanitizeInputArray(values: unknown[]): string[] {
   return values.map(sanitizeInput).filter(Boolean);
+}
+
+export function sanitizeSafeUrl(
+  value: unknown,
+  opts: { allowHttp?: boolean; allowRelative?: boolean } = {}
+): string {
+  const raw = String(value ?? '').trim();
+  if (!raw || /[\u0000-\u001f\u007f]/.test(raw)) return '';
+  const allowRelative = opts.allowRelative !== false;
+  if (allowRelative && raw.startsWith('/') && !raw.startsWith('//') && !raw.startsWith('/\\')) {
+    return raw;
+  }
+  try {
+    const u = new URL(raw);
+    if (u.protocol === 'https:' || (opts.allowHttp && u.protocol === 'http:')) {
+      return raw;
+    }
+  } catch {
+    // অবৈধ URL
+  }
+  return '';
 }

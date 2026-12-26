@@ -1,7 +1,7 @@
 import type { Metadata, Viewport } from 'next';
 import './globals.css';
 import { Analytics } from '@vercel/analytics/next';
-import { playfairDisplay, dmSans, hindSiliguri } from './fonts';
+import { dmSans, hindSiliguri } from './fonts';
 
 export const metadata: Metadata = {
   title: 'Vangcur Admin',
@@ -28,7 +28,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="bn" className={`${playfairDisplay.variable} ${dmSans.variable} ${hindSiliguri.variable}`}>
+    <html lang="bn" className={`${dmSans.variable} ${hindSiliguri.variable}`}>
       <head>
         {/*
           ডিজিট-অনলি ফন্ট ওভাররাইড (মূল সাইটের হুবহু কৌশল)।

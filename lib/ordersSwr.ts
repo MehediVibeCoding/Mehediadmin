@@ -30,7 +30,12 @@ export function ordersUrl(q: OrdersQuery): string {
   if (q.from) sp.set('from', q.from);
   if (q.to) sp.set('to', q.to);
   const url = `${API.orders}?${sp.toString()}`;
+  if (knownKeys.has(url)) knownKeys.delete(url);
   knownKeys.set(url, q);
+  if (knownKeys.size > 30) {
+    const oldest = knownKeys.keys().next().value;
+    if (oldest !== undefined) knownKeys.delete(oldest);
+  }
   return url;
 }
 

@@ -11,7 +11,7 @@
 
 import { createServiceRoleClient } from '@/lib/supabase/server';
 import { requireAdmin } from '@/lib/auth-guard';
-import { sanitizeInput, isValidUuid, isValidPositiveIntId } from '@/lib/security';
+import { sanitizeInput, sanitizeSafeUrl, isValidUuid, isValidPositiveIntId } from '@/lib/security';
 import { revalidateGuidePage } from '@/lib/revalidateGuidePage';
 import { guidePageUrlPath } from '@/types/guides';
 import type { GuideBlock, GuidePage, GuidePageTemplate, GuidePageType } from '@/types/guides';
@@ -38,7 +38,11 @@ function deepSanitize<T>(value: T): T {
   if (Array.isArray(value)) return value.map((v) => deepSanitize(v)) as unknown as T;
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) out[k] = deepSanitize(v);
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = (k === 'href' || k === 'url') && typeof v === 'string'
+        ? sanitizeSafeUrl(v, { allowHttp: true })
+        : deepSanitize(v);
+    }
     return out as T;
   }
   return value;

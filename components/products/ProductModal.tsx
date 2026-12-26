@@ -45,6 +45,7 @@ export default function ProductModal({ categories, editingProduct, initialState,
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [dupAsk, setDupAsk] = useState(false); // একই নামে প্রোডাক্ট আছে — নিশ্চিতকরণ ডায়ালগ
+  const [dirtyAsk, setDirtyAsk] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
 
   // 🆕 কালেকশন ড্রপডাউনের অপশন — নাম আসে হোম শোকেসের কার্ড থেকে (প্রথমে ডিফল্ট নাম, লোড হলে বর্তমান নাম)
@@ -112,6 +113,12 @@ export default function ProductModal({ categories, editingProduct, initialState,
       document.body.style.overflow = prev;
     };
   }, []);
+
+  const isDirty = JSON.stringify(form) !== JSON.stringify(initialState);
+  function requestClose() {
+    if (isDirty && !saving) { setDirtyAsk(true); return; }
+    onClose();
+  }
 
   function switchTab(next: Tab) {
     setTab(next);
@@ -187,7 +194,7 @@ export default function ProductModal({ categories, editingProduct, initialState,
       {/* z-[60] > নিচের ট্যাব বার (z-40) — সেভ/বাতিল বোতাম আর কখনো ঢাকা পড়ে না */}
       <div
         className="animate-soft-fade-in fixed inset-0 z-[60] flex items-end justify-center bg-ink/45 backdrop-blur-[3px] md:items-center md:p-5"
-        onClick={(e) => e.target === e.currentTarget && onClose()}
+        onClick={(e) => e.target === e.currentTarget && !saving && requestClose()}
         role="dialog"
         aria-modal="true"
       >
@@ -211,7 +218,7 @@ export default function ProductModal({ categories, editingProduct, initialState,
               </div>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={requestClose}
                 aria-label="বন্ধ করুন"
                 className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white text-ink shadow-sh1 transition-all duration-brand hover:bg-border-base active:scale-90"
               >
@@ -686,7 +693,7 @@ export default function ProductModal({ categories, editingProduct, initialState,
             <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
-                onClick={onClose}
+                onClick={requestClose}
                 className="h-12 rounded-full bg-surface-muted font-body text-[13.5px] font-extrabold text-ink transition-all duration-brand hover:bg-border-base active:scale-[0.98]"
               >
                 বাতিল
@@ -730,6 +737,15 @@ export default function ProductModal({ categories, editingProduct, initialState,
             await handleSave(true);
           }}
           onCancel={() => setDupAsk(false)}
+        />
+      )}
+      {dirtyAsk && (
+        <ConfirmDialog
+          title="অসংরক্ষিত পরিবর্তন আছে"
+          message="আপনি ফর্মে কিছু পরিবর্তন করেছেন যা এখনও সেভ করা হয়নি। বন্ধ করলে এসব তথ্য মুছে যাবে।"
+          confirmLabel="হ্যাঁ, বন্ধ করুন"
+          onConfirm={() => { setDirtyAsk(false); onClose(); }}
+          onCancel={() => setDirtyAsk(false)}
         />
       )}
     </>

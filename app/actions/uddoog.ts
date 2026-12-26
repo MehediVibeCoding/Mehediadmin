@@ -446,6 +446,7 @@ export async function queueUddoogProducts(uddoogIds: string[], categoryId: strin
     const supabase = createServiceRoleClient();
     const categories = await getCategories();
     const autoCat = categoryId === 'auto';
+    const defaultCat = categories.find((c) => c.id !== 'all')?.id || 'rgb';
     if (!autoCat && !categories.find((c) => c.id === categoryId)) return { ok: false, message: 'ক্যাটাগরি বাছাই করুন' };
 
     const [{ data: cats, error: catErr }, { data: links }, profitSetting, buffer, { data: maxRow }] = await Promise.all([
@@ -466,8 +467,7 @@ export async function queueUddoogProducts(uddoogIds: string[], categoryId: strin
       const skip = (reason: string) => out.skipped.push({ name: name || id, reason });
       if (!cat || cat.removed || !name) { skip('Uddoog তালিকায় নেই'); continue; }
       if (linked.has(id)) { skip('আগেই নেওয়া হয়েছে'); continue; }
-      const category = autoCat ? guessCategory(name, categories.map((c) => c.id)) : categoryId;
-      if (!category) { skip('নাম দেখে ক্যাটাগরি বোঝা যায়নি, নিজে বাছাই করুন'); continue; }
+      const category = autoCat ? (guessCategory(name, categories.map((c) => c.id)) || defaultCat) : categoryId;
       const escaped = name.toLowerCase().replace(/[%_]/g, (m) => '\\' + m);
       const { data: dup } = await supabase.from('custom_products').select('id').ilike('name', escaped).limit(1);
       if (dup && dup.length) { skip('একই নামের প্রোডাক্ট আছে, "জোড়া" অংশে জুড়ে দিন'); continue; }

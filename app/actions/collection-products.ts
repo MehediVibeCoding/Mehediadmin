@@ -100,7 +100,7 @@ export async function searchProductsForCollection(query: string, collectionId: s
   // % ও , ও ( ) PostgREST ফিল্টারের বিশেষ চিহ্ন — সার্চ টেক্সট থেকে সরিয়ে নিই
   const safe = q.replace(/[%,()*\\]/g, ' ').trim();
 
-  let req = supabase.from('custom_products').select('id, name, imgs, price, collections').eq('is_hidden', false).limit(SEARCH_LIMIT * 2);
+  let req = supabase.from('custom_products').select('id, name, imgs, price, collections').eq('is_hidden', false).limit(100);
   if (isNumeric) {
     req = req.or(`id.eq.${Number(q)},name.ilike.%${safe}%`);
   } else if (safe) {

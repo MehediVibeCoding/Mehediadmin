@@ -167,6 +167,8 @@ export default function OrderDetailModal({ order, onClose, onStatusChange }: Pro
   const flowIdx = FLOW.indexOf(order.status);
   const isPending = order.status === 'pending';
   const cur = ORDER_STATUS_META[order.status];
+  const rawPhone = (order.customer_phone || '').replace(/\D/g, '');
+  const waPhone = rawPhone.startsWith('880') ? rawPhone : rawPhone.startsWith('0') ? '88' + rawPhone : rawPhone ? '880' + rawPhone : '';
 
   return (
     // z-[60] > নিচের ট্যাব বার (z-40) — তাই বার আর কখনো মোডালের উপরে/বোতামের উপরে আসে না
@@ -264,6 +266,20 @@ export default function OrderDetailModal({ order, onClose, onStatusChange }: Pro
                             <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92Z" />
                           </svg>
                         </a>
+                        {waPhone && (
+                          <a
+                            href={`https://wa.me/${waPhone}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label="WhatsApp-এ মেসেজ পাঠান"
+                            title="WhatsApp-এ মেসেজ পাঠান"
+                            className="flex h-11 w-11 items-center justify-center rounded-full bg-emerald-500 text-white transition-all duration-brand active:scale-90 lg:h-10 lg:w-10"
+                          >
+                            <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor">
+                              <path d="M12.04 2c-5.46 0-9.91 4.45-9.91 9.91 0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91 0-2.65-1.03-5.14-2.9-7.01A9.82 9.82 0 0 0 12.04 2m.01 1.67c2.2 0 4.26.86 5.82 2.42a8.23 8.23 0 0 1 2.41 5.83c0 4.54-3.7 8.24-8.24 8.24-1.48 0-2.93-.4-4.2-1.15l-.3-.18-3.12.82.83-3.04-.2-.32a8.19 8.19 0 0 1-1.26-4.38c0-4.54 3.7-8.24 8.24-8.24m4.52 11.66c-.19-.09-1.12-.55-1.3-.61-.17-.07-.3-.09-.43.09-.12.19-.5.61-.61.73-.12.12-.23.14-.42.05-.19-.09-.8-.29-1.52-.93-.56-.5-.94-1.12-1.05-1.31-.11-.19-.01-.29.08-.38.09-.09.19-.23.28-.34.09-.12.12-.19.19-.32.06-.12.03-.23-.02-.32-.05-.09-.43-1.04-.6-1.42-.16-.38-.32-.33-.43-.33h-.37c-.12 0-.32.05-.49.23s-.65.63-.65 1.54.67 1.79.76 1.91c.09.12 1.31 2.01 3.19 2.82.45.19.8.31 1.07.4.45.14.86.12 1.18.07.36-.05 1.12-.46 1.28-.9.16-.45.16-.83.11-.91-.04-.08-.16-.14-.35-.23" />
+                            </svg>
+                          </a>
+                        )}
                         <button
                           type="button"
                           onClick={() => copyTxt(order.customer_phone)}
@@ -571,6 +587,11 @@ export default function OrderDetailModal({ order, onClose, onStatusChange }: Pro
           message={
             <>
               এই অর্ডারের স্ট্যাটাস <b>{ORDER_STATUS_META[order.status].label}</b> থেকে <b>{ORDER_STATUS_META[pendingStatus].label}</b> করতে চান? এটা কি সত্যিই করবেন?
+              {(pendingStatus === 'rejected' || pendingStatus === 'cancelled') && (
+                <span className="mt-2 block rounded-xl bg-red-50 p-2 text-[12px] font-bold text-danger">
+                  ⚠️ অর্ডারটি {pendingStatus === 'rejected' ? 'রিজেক্ট' : 'বাতিল'} করলে পণ্যের স্টক স্বয়ংক্রিয়ভাবে ইনভেন্টরিতে ফেরত চলে যাবে।
+                </span>
+              )}
             </>
           }
           confirmLabel="হ্যাঁ, বদলান"

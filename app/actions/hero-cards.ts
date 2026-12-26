@@ -5,8 +5,10 @@ import { after } from 'next/server';
 import { revalidateVangcurCatalog } from '@/lib/revalidateVangcurCatalog';
 import { createServiceRoleClient } from '@/lib/supabase/server';
 import { requireAdmin } from '@/lib/auth-guard';
-import { ALLOWED_IMAGE_MIME, verifyImageMagicBytes, MAGIC_BYTE_MISMATCH_MESSAGE } from '@/lib/uploadValidation';
+import { validateImageUpload } from '@/lib/uploadValidation';
 import { uploadToR2 } from '@/lib/r2';
+import { sanitizeInput, sanitizeSafeUrl } from '@/lib/security';
+import { fetchAllRows } from '@/lib/fetchAllRows';
 import {
   DEFAULT_HERO_CARDS, HERO_CARDS_MAX, type HeroCard, type HeroCardInput, type HeroProductOption,
 } from '@/lib/constants/heroCards';
@@ -53,13 +55,10 @@ async function persistHeroCards(cards: HeroCard[]): Promise<void> {
   const { error: upsertError } = await supabase
     .from('store_settings')
     .upsert({ setting_key: SETTING_KEY, setting_value: JSON.stringify(cards) }, { onConflict: 'setting_key' });
-  if (upsertError) {
-    await supabase.from('store_settings').delete().eq('setting_key', SETTING_KEY);
-    await supabase.from('store_settings').insert({ setting_key: SETTING_KEY, setting_value: JSON.stringify(cards) });
-  }
+  if (upsertError) throw new Error('হিরো কার্ড সেভ ব্যর্থ: ' + upsertError.message);
   revalidatePath('/design/hero-cards');
   // 🔒 A4 ফিক্স — ব্যাকগ্রাউন্ডে পাঠানো হচ্ছে, সেভ বাটন অকারণে কয়েক সেকেন্ড আটকে থাকবে না
-  after(() => { revalidateVangcurCatalog(); });
+  after(async () => { await revalidateVangcurCatalog(); });
 }
 
 export interface HeroCardActionResult {
@@ -86,8 +85,10 @@ function linkFields(input: HeroCardInput): Pick<HeroCard, 'linkType' | 'productI
 export async function getHeroProductOptions(): Promise<HeroProductOption[]> {
   await requireAdmin();
   const supabase = createServiceRoleClient();
-  const { data } = await supabase.from('custom_products').select('id, name, cat, imgs').eq('is_hidden', false).order('id', { ascending: false });
-  return (data || []).map((p) => {
+  const rows = await fetchAllRows<{ id: number; name: string; cat: string; imgs: unknown; is_hidden: boolean }>(
+    supabase, 'custom_products', 'id, name, cat, imgs, is_hidden', 'id', false
+  );
+  return rows.filter((p) => !p.is_hidden).map((p) => {
     const first = Array.isArray(p.imgs) ? String(p.imgs[0] || '') : '';
     return { id: p.id as number, name: String(p.name || ''), cat: String(p.cat || ''), img: first.startsWith('http') ? first : '' };
   });
@@ -96,10 +97,12 @@ export async function getHeroProductOptions(): Promise<HeroProductOption[]> {
 // legacy saveCathCardNew()-এর "নতুন" শাখা
 export async function addHeroCard(input: HeroCardInput): Promise<HeroCardActionResult> {
   await requireAdmin();
-  const label = input.label.trim();
+  const label = sanitizeInput(input.label);
   if (!label) return { ok: false, message: '⚠️ বাটন টেক্সট দিন' };
   const linkErr = validateLink(input);
   if (linkErr) return { ok: false, message: linkErr };
+  const safeImg = input.img?.trim() ? sanitizeSafeUrl(input.img) : '';
+  if (input.img?.trim() && !safeImg) return { ok: false, message: '⚠️ সঠিক ছবির URL দিন' };
 
   const cards = await getHeroCards();
   if (cards.length >= HERO_CARDS_MAX) {
@@ -111,7 +114,7 @@ export async function addHeroCard(input: HeroCardInput): Promise<HeroCardActionR
   const card: HeroCard = {
     label,
     catId: input.catId || '',
-    img: input.img || '',
+    img: safeImg,
     ...(cleanAlt(input.alt) ? { alt: cleanAlt(input.alt) } : {}),
     emoji: emojis[cards.length % emojis.length],
     bg: 'linear-gradient(155deg,#1a1a2e,#0f3460)',
@@ -125,13 +128,15 @@ export async function addHeroCard(input: HeroCardInput): Promise<HeroCardActionR
 // legacy saveCathCardNew()-এর "এডিট" শাখা — index দিয়ে রেফার করা হয় (legacy-ও তাই করত, কোনো stable id নেই)
 export async function updateHeroCard(index: number, input: HeroCardInput): Promise<HeroCardActionResult> {
   await requireAdmin();
-  const label = input.label.trim();
+  const label = sanitizeInput(input.label);
   if (!label) return { ok: false, message: '⚠️ বাটন টেক্সট দিন' };
   const linkErr = validateLink(input);
   if (linkErr) return { ok: false, message: linkErr };
+  const safeImg = input.img?.trim() ? sanitizeSafeUrl(input.img) : '';
+  if (input.img?.trim() && !safeImg) return { ok: false, message: '⚠️ সঠিক ছবির URL দিন' };
 
   const cards = await getHeroCards();
-  if (index < 0 || index >= cards.length) return { ok: false, message: 'কার্ড খুঁজে পাওয়া যায়নি' };
+  if (!Number.isInteger(index) || index < 0 || index >= cards.length) return { ok: false, message: 'কার্ড খুঁজে পাওয়া যায়নি' };
 
   const { linkType: _lt, productId: _pid, productName: _pn, alt: _alt, ...base } = cards[index];
   void _lt; void _pid; void _pn; void _alt;
@@ -140,7 +145,7 @@ export async function updateHeroCard(index: number, input: HeroCardInput): Promi
     ...base,
     label,
     catId: input.catId || '',
-    img: input.img || cards[index].img || '',
+    img: safeImg || cards[index].img || '',
     ...(alt ? { alt } : {}),
     ...linkFields(input),
   };
@@ -152,7 +157,7 @@ export async function updateHeroCard(index: number, input: HeroCardInput): Promi
 export async function deleteHeroCard(index: number): Promise<HeroCardActionResult> {
   await requireAdmin();
   const cards = await getHeroCards();
-  if (index < 0 || index >= cards.length) return { ok: false, message: 'কার্ড খুঁজে পাওয়া যায়নি' };
+  if (!Number.isInteger(index) || index < 0 || index >= cards.length) return { ok: false, message: 'কার্ড খুঁজে পাওয়া যায়নি' };
   cards.splice(index, 1);
   await persistHeroCards(cards);
   return { ok: true };
@@ -177,19 +182,9 @@ export async function uploadHeroCardImage(
   if (!(file instanceof File) || file.size === 0) {
     return { ok: false, message: 'কোনো ফাইল পাওয়া যায়নি' };
   }
-  if (file.size > 3 * 1024 * 1024) {
-    return { ok: false, message: '⚠️ ছবির সাইজ ৩MB এর বেশি — ছোট করে দিন' };
-  }
-  // 🛡️ অডিট ফিক্স: ফাইলের নাম না, আসল MIME টাইপ চেক করে ext বসানো হচ্ছে
-  const ext = ALLOWED_IMAGE_MIME[file.type];
-  if (!ext) {
-    return { ok: false, message: 'শুধুমাত্র JPG, PNG বা WebP ছবি আপলোড করা যাবে' };
-  }
-  // 🛡️ অডিট ফিক্স: file.type স্পুফ করা সম্ভব, তাই আসল ফাইল-বাইট দিয়েও যাচাই
-  if (!(await verifyImageMagicBytes(file, file.type))) {
-    return { ok: false, message: MAGIC_BYTE_MISMATCH_MESSAGE };
-  }
+  const validated = await validateImageUpload(file, 3 * 1024 * 1024);
+  if (!validated.ok) return { ok: false, message: validated.message };
   // 🆕 ফর্মে লেখা alt থেকে URL-এর নাম বানানো হয় (products-এর মতোই) — খালি থাকলে আগের মতো র‍্যান্ডম নাম
   const alt = (formData.get('alt') as string | null) || '';
-  return uploadToR2(file, 'hero-cards', ext, alt);
+  return uploadToR2(file, 'hero-cards', validated.ext!, alt);
 }

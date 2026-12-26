@@ -3,9 +3,10 @@ import { createHash } from 'crypto';
 import { createServiceRoleClient } from '@/lib/supabase/server';
 import { getUddoogSetting, setUddoogSetting } from '@/lib/uddoogSync';
 import { ensureProductImages } from '@/lib/uddoogImages';
+import { getCategories } from '@/app/actions/categories';
 import { checkDraft, normalizeDraft, oldPrice } from './checks';
 import {
-  AUDITOR_MODEL, ProviderError, cloudflareJson, geminiJson, getGeminiKeys, listGeminiModels, pickModels, tavilySearch, type GeminiKeyEntry,
+  AUDITOR_MODEL, ProviderError, cloudflareJson, geminiJson, getGeminiKeys, listGeminiModels, pickModels, tavilySearch, type GeminiImagePart, type GeminiKeyEntry,
 } from './providers';
 import { AUDITOR_SYSTEM, DEFAULT_RULES, WRITER_SYSTEM } from './rules';
 import type { AiConfig, AiKeyStatus, AiPause, Flag, Note, ProductContent, SearchHit, StepResult } from './types';
@@ -19,8 +20,14 @@ export async function getAiConfig(): Promise<AiConfig> {
   return { ...DEFAULT_CONFIG, ...(await getUddoogSetting<Partial<AiConfig>>('ai_config', {})) };
 }
 
-export function contentHash(p: { desc_text?: unknown; features?: unknown; specs?: unknown }): string {
-  return createHash('sha1').update(JSON.stringify([p.desc_text ?? '', p.features ?? [], p.specs ?? {}])).digest('hex');
+export function contentHash(p: Record<string, unknown>): string {
+  const keys = [
+    'name', 'name_bn', 'desc_text', 'features', 'specs', 'quick_specs_text',
+    'packaging_content', 'power_info', 'info_boxes', 'faqs', 'meta_title',
+    'meta_description', 'og_description', 'brand', 'badge'
+  ];
+  const payload = keys.map((k) => p[k] ?? '');
+  return createHash('sha1').update(JSON.stringify(payload)).digest('hex');
 }
 
 interface Job {
@@ -46,7 +53,7 @@ async function save(id: number, patch: Record<string, unknown>) {
 async function loadSource(productId: number) {
   const db = createServiceRoleClient();
   const [{ data: product }, { data: link }] = await Promise.all([
-    db.from('custom_products').select(`id, name, cat, warranty, price, ${CONTENT_COLUMNS}`).eq('id', productId).maybeSingle(),
+    db.from('custom_products').select(`id, name, cat, cats, imgs, color_name, color_swatch, warranty, price, ${CONTENT_COLUMNS}`).eq('id', productId).maybeSingle(),
     db.from('uddoog_product_links').select('uddoog_product_id').eq('local_product_id', productId).maybeSingle(),
   ]);
   if (!product || !link) throw new Error('প্রোডাক্ট বা Uddoog লিংক পাওয়া যায়নি');
@@ -160,6 +167,32 @@ async function writeStep(
   const { product, supplier } = await loadSource(job.product_id);
   // বাছাইয়ের সময় ছবি আনা হয় না; লেখার আগে এখানে আসে (না পারলে প্রকাশের সময় আবার চেষ্টা হয়)
   await ensureProductImages(job.product_id).catch(() => false);
+
+  const availableCats = await getCategories();
+  const validCatIds = availableCats.filter((c) => c.id !== 'all').map((c) => c.id);
+  const catListPrompt = availableCats
+    .filter((c) => c.id !== 'all')
+    .map((c) => `- ${c.id}: ${c.name}`)
+    .join('\n');
+
+  // Gemini Vision: প্রোডাক্টের সর্বোচ্চ ৩টি ছবি base64 হিসেবে পাঠানো
+  const imageParts: GeminiImagePart[] = [];
+  const rawImgs = Array.isArray(product.imgs) ? (product.imgs as string[]) : [];
+  for (const imgUrl of rawImgs.slice(0, 3)) {
+    if (typeof imgUrl === 'string' && imgUrl.startsWith('http')) {
+      try {
+        const res = await fetch(imgUrl, { signal: AbortSignal.timeout(6000), cache: 'no-store' });
+        if (res.ok) {
+          const buf = Buffer.from(await res.arrayBuffer());
+          const mime = res.headers.get('content-type') || 'image/jpeg';
+          imageParts.push({ mimeType: mime, data: buf.toString('base64') });
+        }
+      } catch {
+        // ছবি লোড ব্যর্থ হলে টেক্সট-অনলি চলবে
+      }
+    }
+  }
+
   let hits = job.research;
   if (!hits) {
     hits = [];
@@ -179,6 +212,7 @@ async function writeStep(
     avoid.length ? `<AVOID_OPENINGS>\n${avoid.join('\n')}\n</AVOID_OPENINGS>` : '',
     slotHint ? `<STYLE_HINT>${slotHint}</STYLE_HINT>` : '',
     sourceBlock(supplier, hits),
+    `<CATEGORIES>\n${catListPrompt}\n</CATEGORIES>`,
     `<OWNER_NOTES>\n${cfg.rules}\n</OWNER_NOTES>`,
     job.feedback && job.draft ? `আগের খসড়ার শুধু নিচের সমস্যাগুলো ঠিক করো। JSON-এ কেবল যে অংশ বদলেছ সেই key দাও, বাকিগুলো বাদ দাও:\n${job.feedback}\n<PREVIOUS>${JSON.stringify(job.draft)}</PREVIOUS>` : '',
   ].filter(Boolean).join('\n\n');
@@ -202,7 +236,7 @@ async function writeStep(
       const left = deadline - Date.now();
       if (left < 8000) break;
       try {
-        raw = await geminiJson(model, WRITER_SYSTEM, user, Math.min(left, 110_000), keyEntry.key);
+        raw = await geminiJson(model, WRITER_SYSTEM, user, Math.min(left, 110_000), keyEntry.key, imageParts.length ? imageParts : undefined);
         used = model;
         usedKeyLabel = keyEntry.label;
         break;
@@ -243,7 +277,7 @@ async function writeStep(
     throw new Error(lastError || 'লেখা শেষ হয়নি');
   }
 
-  const draft = normalizeDraft(raw, String(product.warranty || ''));
+  const draft = normalizeDraft(raw, String(product.warranty || ''), validCatIds);
   // শুধরানোর সময় কেবল যে অংশে ভুল ধরা হয়েছে সেটাই বদলায়, বাকিটা আগের খসড়া থেকেই থাকে
   if (job.feedback && job.draft) {
     const flagged = new Set(Array.from(job.feedback.matchAll(/^\[([a-z_]+)\]/gim), (m) => m[1]));

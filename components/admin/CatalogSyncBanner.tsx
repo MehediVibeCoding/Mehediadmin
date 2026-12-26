@@ -32,11 +32,13 @@ export default function CatalogSyncBanner() {
   useEffect(() => {
     // সেভ শেষ হওয়ার সাথে সাথে রেজাল্ট DB-তে লেখা হয়ে যায় (action-এর ভেতরেই await করা), তাই সরাসরি পড়া যায়
     // সেভের পেন্ডিং গণনা রেসপন্সের পরে (after()) বাড়ে, তাই একটু পরে আবার পড়ি
-    const onCheck = () => { check(); setTimeout(check, 1500); };
+    let t: ReturnType<typeof setTimeout> | null = null;
+    const onCheck = () => { check(); if (t) clearTimeout(t); t = setTimeout(check, 1500); };
     const onVisible = () => { if (document.visibilityState === 'visible') check(); };
     window.addEventListener(CATALOG_SYNC_CHECK_EVENT, onCheck);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
+      if (t) clearTimeout(t);
       window.removeEventListener(CATALOG_SYNC_CHECK_EVENT, onCheck);
       document.removeEventListener('visibilitychange', onVisible);
     };
@@ -60,36 +62,45 @@ export default function CatalogSyncBanner() {
   return (
     <div
       role={failed ? 'alert' : 'status'}
-      className={`mb-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl border px-4 py-3 font-body shadow-sh1 ${
-        failed ? 'border-warn/40 bg-warn/10' : 'border-ink/15 bg-white'
+      className={`mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-[18px] border px-4 py-2.5 font-body shadow-sh1 transition-all ${
+        failed
+          ? 'border-red-200/80 bg-red-50/90 text-danger'
+          : 'border-brand-light/35 bg-white text-ink'
       }`}
     >
-      <span className="text-[18px] leading-none" aria-hidden="true">{failed ? '⚠️' : '📝'}</span>
-      <div className="min-w-0 flex-1">
+      <div className="flex min-w-0 flex-1 items-center gap-2.5">
+        <span
+          className={`flex h-2.5 w-2.5 shrink-0 rounded-full ${
+            failed ? 'bg-danger animate-pulse' : 'bg-brand-light'
+          }`}
+          aria-hidden="true"
+        />
+        <div className="min-w-0 flex-1">
         {failed ? (
           <>
-            <p className="text-[13px] font-extrabold text-ink">লাইভ সাইটে পরিবর্তন এখনো পৌঁছায়নি</p>
-            <p className="break-words text-[11.5px] font-medium leading-relaxed text-muted">
-              আপনার সেভ ঠিকই হয়েছে। আবার চেষ্টা করতে নিচের বাটন চাপুন।
-              {status.message ? ` (কারণ: ${status.message})` : ''}
+            <p className="truncate text-[12.5px] font-black text-danger">লাইভ সাইটে পরিবর্তন পৌঁছায়নি</p>
+            <p className="truncate text-[11px] font-semibold text-danger/80">
+              সেভ সংরক্ষিত আছে। {status.message ? `(${status.message})` : 'পুনরায় প্রকাশ করার চেষ্টা করুন।'}
             </p>
           </>
         ) : (
-          <>
-            <p className="text-[13px] font-extrabold text-ink">পেন্ডিং পরিবর্তন: {status.pending}</p>
-            <p className="text-[11.5px] font-medium leading-relaxed text-muted">
-              সেভ হয়েছে, কিন্তু লাইভ সাইটে এখনো দেখা যাবে না। সব বদল শেষ হলে একবার প্রকাশ করুন।
-            </p>
-          </>
+          <p className="truncate text-[12.5px] font-extrabold text-ink">
+            <span className="font-black text-brand-light">{status.pending}টি</span> পরিবর্তন জমা আছে — লাইভ সাইটে পাঠাতে প্রকাশ করুন
+          </p>
         )}
+        </div>
       </div>
       <button
         type="button"
         onClick={handlePublish}
         disabled={retrying}
-        className="shrink-0 rounded-xl bg-ink px-3.5 py-2 text-[12px] font-bold text-white transition-transform active:scale-95 disabled:opacity-60"
+        className={`flex h-9 shrink-0 items-center justify-center rounded-full px-4 font-body text-[12px] font-black text-white transition-all duration-brand active:scale-95 disabled:opacity-60 ${
+          failed
+            ? 'bg-danger hover:opacity-90'
+            : 'bg-brand-light hover:bg-brand-light-hover shadow-[0_3px_10px_rgba(68,167,252,0.3)]'
+        }`}
       >
-        {retrying ? 'প্রকাশ হচ্ছে…' : 'এখনই প্রকাশ করুন (ক্যাশ পার্জসহ)'}
+        {retrying ? 'প্রকাশ হচ্ছে…' : failed ? 'আবার চেষ্টা করুন' : 'প্রকাশ করুন'}
       </button>
     </div>
   );

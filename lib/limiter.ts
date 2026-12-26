@@ -29,16 +29,15 @@ function safeKey(key: string): string {
   return String(key).replace(/[\s\r\n]+/g, '_').slice(0, 160);
 }
 
-// Vangcur-এর lib/limiter.ts (C5 ফিক্স)-এর সাথে হুবহু মিল — cf-connecting-ip সবার আগে,
-// তারপর Vercel/standard হেডার। Cloudflare প্রক্সি চালু না থাকলে cf-connecting-ip
-// কখনো আসবে না, তখন x-vercel-forwarded-for/x-real-ip/x-forwarded-for দিয়েই চলবে।
+// 🛡️ V-06 ফিক্স: সরাসরি Vercel ডোমেইনে cf-connecting-ip ক্লায়েন্ট স্পুফ করতে পারে,
+// তাই x-vercel-forwarded-for আগে; শুধু BEHIND_CLOUDFLARE=1 থাকলে cf-connecting-ip অগ্রাধিকার পাবে।
 export function getClientIp(headers: { get(name: string): string | null }): string {
   const cf = headers.get('cf-connecting-ip');
   const vercel = headers.get('x-vercel-forwarded-for');
   const real = headers.get('x-real-ip');
   const fwd = headers.get('x-forwarded-for');
   return (
-    (cf ? cf.trim() : '') ||
+    (process.env.BEHIND_CLOUDFLARE === '1' && cf ? cf.trim() : '') ||
     (vercel ? vercel.split(',')[0].trim() : '') ||
     (real ? real.trim() : '') ||
     (fwd ? fwd.split(',')[0].trim() : '') ||
@@ -71,34 +70,6 @@ end
 return {1, math.max(0, math.floor(limit - used))}
 `;
 
-const BUCKET_LUA = `
-local key = KEYS[1]
-local now = tonumber(ARGV[1])
-local cap = tonumber(ARGV[2])
-local refillPerMs = tonumber(ARGV[3])
-local cost = tonumber(ARGV[4])
-local ttl = tonumber(ARGV[5])
-local d = redis.call('HMGET', key, 't', 'ts')
-local tokens = tonumber(d[1])
-local ts = tonumber(d[2])
-if tokens == nil or ts == nil then
-  tokens = cap
-  ts = now
-end
-tokens = math.min(cap, tokens + math.max(0, now - ts) * refillPerMs)
-local allowed = 0
-local retryMs = 0
-if tokens >= cost then
-  tokens = tokens - cost
-  allowed = 1
-else
-  retryMs = math.ceil((cost - tokens) / refillPerMs)
-end
-redis.call('HSET', key, 't', tostring(tokens), 'ts', tostring(now))
-redis.call('PEXPIRE', key, ttl)
-return {allowed, math.floor(tokens), retryMs}
-`;
-
 async function redisEval(script: string, keys: string[], args: (string | number)[]): Promise<number[]> {
   const cfg = redisConfig();
   if (!cfg) throw new Error('redis not configured');
@@ -119,7 +90,6 @@ async function redisEval(script: string, keys: string[], args: (string | number)
 // ───────────────────── ফলব্যাক: ইনস্ট্যান্স-মেমোরি (Upstash না থাকলে/ব্যর্থ হলে) ─────────────────────
 
 const memWindows = new Map<string, number>();
-const memBuckets = new Map<string, { tokens: number; ts: number }>();
 
 function memCleanup(now: number) {
   if (memWindows.size > 6000) {
@@ -127,11 +97,6 @@ function memCleanup(now: number) {
     for (const k of Array.from(memWindows.keys())) {
       const exp = Number(k.split('|').pop());
       if (!Number.isFinite(exp) || exp < keep) memWindows.delete(k);
-    }
-  }
-  if (memBuckets.size > 6000) {
-    for (const [k, v] of Array.from(memBuckets.entries())) {
-      if (now - v.ts > 3600_000) memBuckets.delete(k);
     }
   }
 }
@@ -153,23 +118,6 @@ function memSliding(key: string, limit: number, windowSec: number, cost: number)
   if (over) return { allowed: false, remaining: 0, retryAfterSec };
   if (cost > 0) memWindows.set(cKey, c + cost);
   return { allowed: true, remaining: Math.max(0, Math.floor(limit - used - cost)), retryAfterSec: 0 };
-}
-
-function memBucket(key: string, capacity: number, refillPerSec: number, cost: number): RateLimitOutcome {
-  const now = Date.now();
-  memCleanup(now);
-  const b = memBuckets.get(key) ?? { tokens: capacity, ts: now };
-  const tokens = Math.min(capacity, b.tokens + Math.max(0, now - b.ts) * (refillPerSec / 1000));
-  if (tokens >= cost) {
-    memBuckets.set(key, { tokens: tokens - cost, ts: now });
-    return { allowed: true, remaining: Math.floor(tokens - cost), retryAfterSec: 0 };
-  }
-  memBuckets.set(key, { tokens, ts: now });
-  return {
-    allowed: false,
-    remaining: 0,
-    retryAfterSec: Math.max(1, Math.ceil((cost - tokens) / refillPerSec)),
-  };
 }
 
 // ───────────────────────────────────── পাবলিক API ─────────────────────────────────────
@@ -206,34 +154,4 @@ export async function slidingWindowLimit(
     }
   }
   return memSliding(k, limit, windowSec, cost);
-}
-
-/**
- * টোকেন-বাকেট: বালতিতে সর্বোচ্চ `capacity`টা টোকেন, প্রতি সেকেন্ডে `refillPerSec`টা করে ফেরত আসে।
- */
-export async function tokenBucketLimit(
-  key: string,
-  capacity: number,
-  refillPerSec: number,
-  cost = 1,
-): Promise<RateLimitOutcome> {
-  const k = safeKey(key);
-  if (redisConfig()) {
-    try {
-      const ttlMs = Math.max(60_000, Math.ceil((capacity / refillPerSec) * 1000) * 2);
-      const [ok, remaining, retryMs] = await redisEval(
-        BUCKET_LUA,
-        [`${PREFIX}tb:${k}`],
-        [Date.now(), capacity, refillPerSec / 1000, cost, ttlMs],
-      );
-      return {
-        allowed: ok === 1,
-        remaining,
-        retryAfterSec: ok === 1 ? 0 : Math.max(1, Math.ceil(retryMs / 1000)),
-      };
-    } catch {
-      // ফলব্যাক
-    }
-  }
-  return memBucket(k, capacity, refillPerSec, cost);
 }

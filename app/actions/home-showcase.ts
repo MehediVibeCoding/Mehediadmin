@@ -4,7 +4,7 @@ import { revalidatePath } from 'next/cache';
 import { revalidateVangcurCatalog } from '@/lib/revalidateVangcurCatalog';
 import { createServiceRoleClient } from '@/lib/supabase/server';
 import { requireAdmin } from '@/lib/auth-guard';
-import { ALLOWED_IMAGE_MIME, verifyImageMagicBytes, MAGIC_BYTE_MISMATCH_MESSAGE } from '@/lib/uploadValidation';
+import { validateImageUpload } from '@/lib/uploadValidation';
 import { uploadToR2 } from '@/lib/r2';
 import {
   COLLECTION_IDS, DEFAULT_SHOWCASE, SHOWCASE_SETTING_KEY, normalizeShowcase, parseProductRef, type ShowcaseConfig,
@@ -108,13 +108,7 @@ async function persistHomeShowcase(config: ShowcaseConfig): Promise<void> {
   const { error: upsertError } = await supabase
     .from('store_settings')
     .upsert({ setting_key: SHOWCASE_SETTING_KEY, setting_value: value }, { onConflict: 'setting_key' });
-  if (upsertError) {
-    await supabase.from('store_settings').delete().eq('setting_key', SHOWCASE_SETTING_KEY);
-    const { error: insertError } = await supabase
-      .from('store_settings')
-      .insert({ setting_key: SHOWCASE_SETTING_KEY, setting_value: value });
-    if (insertError) throw new Error(insertError.message);
-  }
+  if (upsertError) throw new Error(upsertError.message);
   revalidatePath('/design/home-showcase');
   await revalidateVangcurCatalog();
 }
@@ -177,15 +171,7 @@ export async function uploadHomeShowcaseImage(
   if (!(file instanceof File) || file.size === 0) {
     return { ok: false, message: 'কোনো ফাইল পাওয়া যায়নি' };
   }
-  if (file.size > 3 * 1024 * 1024) {
-    return { ok: false, message: '⚠️ ছবির সাইজ ৩MB এর বেশি — ছোট করে দিন' };
-  }
-  const ext = ALLOWED_IMAGE_MIME[file.type];
-  if (!ext) {
-    return { ok: false, message: 'শুধুমাত্র JPG, PNG বা WebP ছবি আপলোড করা যাবে' };
-  }
-  if (!(await verifyImageMagicBytes(file, file.type))) {
-    return { ok: false, message: MAGIC_BYTE_MISMATCH_MESSAGE };
-  }
-  return uploadToR2(file, 'home-showcase', ext);
+  const validated = await validateImageUpload(file, 3 * 1024 * 1024);
+  if (!validated.ok) return { ok: false, message: validated.message };
+  return uploadToR2(file, 'home-showcase', validated.ext!);
 }

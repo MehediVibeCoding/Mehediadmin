@@ -72,12 +72,13 @@ export default function UddoogFinanceTab() {
 
       {data && !loading && (
         <>
-          <section className="rounded-[24px] bg-ink p-5 text-white shadow-sh2">
-            <div className="font-body text-[11px] font-extrabold uppercase tracking-[0.14em] text-brand-light">ওয়ালেট ব্যালেন্স</div>
-            <div className="mt-1 font-body text-[34px] font-black leading-tight">{taka(sum.balance)}</div>
-            <div className="mt-4 grid grid-cols-2 gap-3 border-t border-white/15 pt-3">
-              <div><div className="font-body text-[11px] font-bold text-white/60">পেন্ডিং পেআউট</div><div className="font-body text-[18px] font-black">{taka(sum.pending_payout)}</div></div>
-              <div><div className="font-body text-[11px] font-bold text-white/60">আসছে (চলমান অর্ডার)</div><div className="font-body text-[18px] font-black">{taka(sum.upcoming_earnings)}</div></div>
+          <section className="relative overflow-hidden rounded-[24px] bg-gradient-to-br from-brand-light to-brand-light-hover p-5 text-white shadow-sh1 sm:p-6">
+            <span aria-hidden="true" className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_14%_0%,rgba(255,255,255,0.30),transparent_55%)]" />
+            <div className="relative z-10 font-body text-[11px] font-extrabold uppercase tracking-[0.14em] text-white/90">ওয়ালেট ব্যালেন্স</div>
+            <div className="relative z-10 mt-1 font-body text-[34px] font-black leading-tight text-white">{taka(sum.balance)}</div>
+            <div className="relative z-10 mt-4 grid grid-cols-2 gap-3 border-t border-white/20 pt-3">
+              <div><div className="font-body text-[11px] font-bold text-white/80">পেন্ডিং পেআউট</div><div className="font-body text-[18px] font-black text-white">{taka(sum.pending_payout)}</div></div>
+              <div><div className="font-body text-[11px] font-bold text-white/80">আসছে (চলমান অর্ডার)</div><div className="font-body text-[18px] font-black text-white">{taka(sum.upcoming_earnings)}</div></div>
             </div>
           </section>
 

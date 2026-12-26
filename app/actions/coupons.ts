@@ -69,13 +69,17 @@ const UNIQUE_VIOLATION = '23505';
 function validate(input: CouponFormInput): string | null {
   if (!input.code.trim()) return 'কুপন কোড আবশ্যক';
   if (!/^[A-Z0-9_-]+$/.test(input.code)) return 'কোডে শুধু বড় হাতের অক্ষর, সংখ্যা, - ও _ চলবে';
-  if (!input.discount_value || input.discount_value <= 0) return 'ছাড়ের মান ০-এর বেশি হতে হবে';
-  if (input.discount_type === 'percent' && input.discount_value > 100) return 'পার্সেন্টেজ ১০০-এর বেশি হতে পারবে না';
+  if (!['fixed', 'percent', 'free_shipping'].includes(input.discount_type)) return 'ভুল ছাড়ের ধরন';
+  if (input.discount_type !== 'free_shipping') {
+    if (!Number.isFinite(input.discount_value) || input.discount_value <= 0) return 'ছাড়ের মান ০-এর বেশি হতে হবে';
+    if (input.discount_type === 'percent' && input.discount_value > 100) return 'পার্সেন্টেজ ১০০-এর বেশি হতে পারবে না';
+  }
   if (input.max_discount_amount != null && input.max_discount_amount <= 0) return 'সর্বোচ্চ ছাড়ের পরিমাণ ০-এর বেশি হতে হবে';
   if (input.min_order_amount < 0) return 'সর্বনিম্ন অর্ডার মূল্য ঋণাত্মক হতে পারবে না';
   if (input.max_uses_total != null && input.max_uses_total <= 0) return 'মোট ব্যবহারসীমা ০-এর বেশি হতে হবে';
   if (!input.max_uses_per_user || input.max_uses_per_user <= 0) return 'প্রতি গ্রাহক ব্যবহারসীমা ০-এর বেশি হতে হবে';
   if (input.required_tier != null && !['silver', 'gold', 'diamond', 'legendary'].includes(input.required_tier)) return 'ভুল মেম্বারশিপ লেভেল';
+  if (input.expires_at != null && Number.isNaN(Date.parse(input.expires_at))) return 'মেয়াদ শেষ হওয়ার তারিখ সঠিক নয়';
 
   // 🛡️ ডাটাবেজের `coupons_kind_rules` CHECK constraint-এর সাথে হুবহু মিলিয়ে
   // — এখানে আগে থেকে আটকে দিলে ইউজার DB এরর না দেখে স্পষ্ট বাংলা বার্তা পাবে।

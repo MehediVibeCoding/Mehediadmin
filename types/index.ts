@@ -123,7 +123,6 @@ export interface ProductFaq {
 export interface ProductSpecs {
   _quick_keys?: string[];
   _discount_color?: '' | 'green';
-  _profit?: number;
   [key: string]: string | string[] | number | undefined;
 }
 
@@ -185,9 +184,6 @@ export interface Product {
   unit_profit?: number;
 }
 
-// নতুন প্রোডাক্ট তৈরির সময় id/created_at বাদে বাকি সব ফিল্ড লাগবে
-export type ProductInput = Omit<Product, 'id' | 'created_at'>;
-
 // 🆕 (প্রোডাক্ট লিস্ট স্কেল ফিক্স, ২০২৬-১০): তালিকা/অফার-পিকার/কালার-লিংক-সার্চে এখন
 // পুরো Product না, এই হালকা শেপ ব্যবহার হয় — ডাটাবেজের admin_products_page() RPC-এর
 // jsonb আউটপুটের সাথে হুবহু মেলে। পুরো প্রোডাক্ট (specs/desc/features/faqs ইত্যাদিসহ)
@@ -209,11 +205,6 @@ export interface ProductListRow {
   color_swatch: string | null;
   sort_order: number;
   first_img: string | null;
-}
-
-export interface StoreSetting {
-  setting_key: string;
-  setting_value: string;
 }
 
 // ✅ VERIFIED (Module ১৪ — Review Gallery): Supabase টেবিল `customer_reviews`।
@@ -257,13 +248,6 @@ export interface OfferConfig {
   model3: OfferModel3;
 }
 
-export interface FAQItem {
-  id: string;
-  question: string;
-  answer: string;
-  order_index: number;
-}
-
 // ✅ VERIFIED (Module ৪ — Customers): legacy `admin.html`-এ আলাদা কোনো
 // `customers` টেবিল নেই — renderCustomers() `orders` টেবিলের রো থেকেই
 // ফোন/নাম দিয়ে client-side গ্রুপ করে এই শেপ বানাত। তাই এটা কোনো Supabase
@@ -275,11 +259,6 @@ export interface Customer {
   order_count: number;
   total_spent: number;
   last_order_date: string;
-}
-
-export interface TrafficDay {
-  date: string;
-  page_views: number;
 }
 
 // 🆕 (রিভিউ ও প্রশ্নোত্তর মডারেশন মডিউল): Supabase টেবিল `product_reviews` —

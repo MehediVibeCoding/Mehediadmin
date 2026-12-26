@@ -9,20 +9,24 @@
 //   R2_BUCKET_NAME        — bucket-এর নাম (এখন: vangcur-img)
 //   R2_PUBLIC_BASE_URL    — bucket-এ কানেক্ট করা কাস্টম ডোমেইন, যেমন https://img.vangcur.com
 
-import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
+import { S3Client, PutObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
+
+let cachedClient: S3Client | null = null;
 
 function getR2Client() {
+  if (cachedClient) return cachedClient;
   const accountId = process.env.R2_ACCOUNT_ID;
   const accessKeyId = process.env.R2_ACCESS_KEY_ID;
   const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY;
   if (!accountId || !accessKeyId || !secretAccessKey) {
     throw new Error('R2 env vars সেট করা নেই (R2_ACCOUNT_ID / R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY)');
   }
-  return new S3Client({
+  cachedClient = new S3Client({
     region: 'auto',
     endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
     credentials: { accessKeyId, secretAccessKey },
   });
+  return cachedClient;
 }
 
 export interface R2UploadResult {
@@ -80,5 +84,30 @@ export async function uploadToR2(
     return { ok: true, url: `${base}/${path}` };
   } catch (e) {
     return { ok: false, message: e instanceof Error ? e.message : 'R2 আপলোড ব্যর্থ' };
+  }
+}
+
+/** R2_PUBLIC_BASE_URL প্রিফিক্সের ছবিগুলো R2 থেকে মুছে ফেলে (best-effort) */
+export async function deleteFromR2ByUrls(urls: string[]): Promise<void> {
+  const bucket = process.env.R2_BUCKET_NAME;
+  const publicBase = process.env.R2_PUBLIC_BASE_URL;
+  if (!bucket || !publicBase || !urls.length) return;
+  const base = (publicBase.endsWith('/') ? publicBase.slice(0, -1) : publicBase) + '/';
+  const keys = Array.from(
+    new Set(
+      urls
+        .filter((u): u is string => typeof u === 'string' && u.startsWith(base))
+        .map((u) => u.slice(base.length).split(/[?#]/)[0])
+        .filter(Boolean)
+    )
+  );
+  if (!keys.length) return;
+  try {
+    const client = getR2Client();
+    await Promise.allSettled(
+      keys.map((Key) => client.send(new DeleteObjectCommand({ Bucket: bucket, Key })))
+    );
+  } catch {
+    // best-effort cleanup
   }
 }

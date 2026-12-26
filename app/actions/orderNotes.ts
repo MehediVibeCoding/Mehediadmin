@@ -2,6 +2,7 @@
 
 import { createServiceRoleClient } from '@/lib/supabase/server';
 import { requireAdmin } from '@/lib/auth-guard';
+import { sanitizeInput } from '@/lib/security';
 
 // 🔒 অর্ডার নোট শুধু অ্যাডমিন প্যানেলের ভেতরে। নোট থাকে `order_notes` টেবিলে — ওই টেবিলে
 // ব্রাউজারের (কাস্টমার/মেইন সাইট) কোনো অনুমতি নেই, তাই সব পড়া-লেখা এই সার্ভার অ্যাকশন দিয়ে।
@@ -42,7 +43,7 @@ export async function getOrderNote(orderId: string): Promise<OrderNote | null> {
 export async function saveOrderNote(orderId: string, text: string): Promise<OrderNoteResult> {
   await requireAdmin();
   if (!UUID_RE.test(orderId)) return { status: 'error', message: 'অর্ডার আইডি সঠিক নয়' };
-  const note = String(text || '').trim();
+  const note = sanitizeInput(text);
   if (!note) return { status: 'error', message: 'নোট খালি রাখা যাবে না' };
   if (note.length > NOTE_MAX) {
     return { status: 'error', message: `নোট সর্বোচ্চ ${NOTE_MAX} অক্ষরের হতে পারে` };

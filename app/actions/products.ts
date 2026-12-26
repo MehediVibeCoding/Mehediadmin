@@ -6,9 +6,9 @@ import { after } from 'next/server';
 import { revalidateVangcurCatalog } from '@/lib/revalidateVangcurCatalog';
 import { classifyProductChange } from '@/lib/productChangeKinds';
 import { createServiceRoleClient } from '@/lib/supabase/server';
-import { sanitizeInput, sanitizeInputArray, isValidPositiveIntId } from '@/lib/security';
+import { sanitizeInput, sanitizeInputArray, isValidPositiveIntId, isValidUuid } from '@/lib/security';
 import { validateImageUpload } from '@/lib/uploadValidation';
-import { uploadToR2 } from '@/lib/r2';
+import { uploadToR2, deleteFromR2ByUrls } from '@/lib/r2';
 import { sendRestockSignal } from '@/lib/hubBridge';
 import { requireAdmin } from '@/lib/auth-guard';
 import { COLLECTION_IDS } from '@/lib/constants/homeShowcase';
@@ -135,6 +135,7 @@ export async function getCategoryCounts(): Promise<CategoryCounts> {
 // তালিকায় আর এটা লাগে না, তাই listProducts()-এর বদলে শুধু এডিট ক্লিক করলেই এটা চলে।
 export async function getProductById(id: number): Promise<Product | null> {
   await requireAdmin();
+  if (!isValidPositiveIntId(id)) return null;
   const supabase = createServiceRoleClient();
   const [{ data, error }, { data: costRow }] = await Promise.all([
     supabase.from(TABLE).select('*').eq('id', id).maybeSingle(),
@@ -188,6 +189,7 @@ export async function getColorGroupMembers(
   excludeId: number
 ): Promise<{ id: number; name: string; color_name: string | null; color_swatch: string | null }[]> {
   await requireAdmin();
+  if (!isValidUuid(groupId) || !isValidPositiveIntId(excludeId)) return [];
   const supabase = createServiceRoleClient();
   const { data, error } = await supabase
     .from(TABLE)
@@ -357,8 +359,11 @@ export async function createProduct(
   opts: { forceDuplicate?: boolean } = {}
 ): Promise<SaveResult> {
   await requireAdmin();
-  if (!input.name.trim() || !input.price) {
-    return { status: 'error', message: 'নাম ও মূল্য আবশ্যক' };
+  if (!input.name.trim() || !Number.isFinite(input.price) || input.price <= 0) {
+    return { status: 'error', message: 'নাম ও সঠিক মূল্য আবশ্যক' };
+  }
+  if ((input.old && input.old < 0) || input.stock < 0 || input.profit < 0) {
+    return { status: 'error', message: 'মূল্য, স্টক বা প্রফিট ঋণাত্মক হতে পারবে না' };
   }
   if (!opts.forceDuplicate && (await checkDuplicateName(input.name))) {
     return { status: 'duplicate' };
@@ -426,7 +431,7 @@ export async function createProduct(
   // ৪ সেকেন্ড (+ ব্যর্থ হলে আরও ৪ সেকেন্ড রিট্রাই) আটকে থাকত। after() দিয়ে
   // রেসপন্সের পরে ব্যাকগ্রাউন্ডে পাঠানো হচ্ছে — অ্যাডমিন সাথে সাথে পরের কাজে
   // যেতে পারবে, লাইভ সাইটের ক্যাশ তাও কয়েক সেকেন্ডের মধ্যেই রিফ্রেশ হবে।
-  after(() => { revalidateVangcurCatalog({ productId: data.id, changeType: 'created' }); });
+  after(async () => { await revalidateVangcurCatalog({ productId: data.id, changeType: 'created' }); });
   return { status: 'ok', product: { ...data, unit_profit: unitProfit } as Product };
 }
 
@@ -434,8 +439,11 @@ export async function updateProduct(id: number, input: ProductFormInput): Promis
   await requireAdmin();
   // 🛡️ অডিট ফিক্স: service-role client-এ যাওয়ার আগে id ফরম্যাট যাচাই
   if (!isValidPositiveIntId(id)) return { status: 'error', message: 'প্রোডাক্ট আইডি সঠিক নয়' };
-  if (!input.name.trim() || !input.price) {
-    return { status: 'error', message: 'নাম ও মূল্য আবশ্যক' };
+  if (!input.name.trim() || !Number.isFinite(input.price) || input.price <= 0) {
+    return { status: 'error', message: 'নাম ও সঠিক মূল্য আবশ্যক' };
+  }
+  if ((input.old && input.old < 0) || input.stock < 0 || input.profit < 0) {
+    return { status: 'error', message: 'মূল্য, স্টক বা প্রফিট ঋণাত্মক হতে পারবে না' };
   }
   if (await checkDuplicateName(input.name, id)) {
     return { status: 'duplicate' };
@@ -489,7 +497,7 @@ export async function updateProduct(id: number, input: ProductFormInput): Promis
   await upsertProductCost(id, unitProfit);
 
   if (previousStock !== null && previousStock <= 0 && row.stock > 0) {
-    after(() => { sendRestockSignal(id, row.stock); });
+    after(async () => { await sendRestockSignal(id, row.stock); });
   }
 
   revalidatePath('/products');
@@ -499,16 +507,16 @@ export async function updateProduct(id: number, input: ProductFormInput): Promis
   // রেসপন্সের পরে ব্যাকগ্রাউন্ডে পাঠানো হচ্ছে — অ্যাডমিন সাথে সাথে পরের কাজে
   // যেতে পারবে, লাইভ সাইটের ক্যাশ তাও কয়েক সেকেন্ডের মধ্যেই রিফ্রেশ হবে।
   // লাইভ সাইটকে জানানো: কী বদলাল। আগের সারি না পেলে বা অচেনা ফিল্ড বদলালে আর্গুমেন্ট ছাড়া = পুরো পার্জ (আগের আচরণ)।
-  after(() => {
-    if (!stockBefore) { revalidateVangcurCatalog(); return; }
+  after(async () => {
+    if (!stockBefore) { await revalidateVangcurCatalog(); return; }
     const kinds = classifyProductChange(stockBefore as Record<string, unknown>, {
       ...row,
       collections: cleanCollections(input),
     });
-    if (kinds.unknown.length) { revalidateVangcurCatalog(); return; }
+    if (kinds.unknown.length) { await revalidateVangcurCatalog(); return; }
     const types = kinds.types.length ? kinds.types : (['content'] as const);
     const prev = kinds.nameChanged && typeof stockBefore.name === 'string' ? stockBefore.name : undefined;
-    revalidateVangcurCatalog(types.map((t) => ({ productId: id, changeType: t, ...(prev !== undefined ? { previousName: prev } : {}) })));
+    await revalidateVangcurCatalog(types.map((t) => ({ productId: id, changeType: t, ...(prev !== undefined ? { previousName: prev } : {}) })));
   });
   return { status: 'ok', product: { ...data, unit_profit: unitProfit } as Product };
 }
@@ -527,6 +535,7 @@ export async function linkColorVariant(
   otherProductId: number
 ): Promise<{ ok: boolean; message?: string; groupId?: string }> {
   await requireAdmin();
+  if (!isValidPositiveIntId(productId) || !isValidPositiveIntId(otherProductId)) return { ok: false, message: 'প্রোডাক্ট আইডি সঠিক নয়' };
   if (productId === otherProductId) {
     return { ok: false, message: 'একই প্রোডাক্ট নিজের সাথে লিংক করা যাবে না' };
   }
@@ -563,12 +572,13 @@ export async function linkColorVariant(
   // ৪ সেকেন্ড (+ ব্যর্থ হলে আরও ৪ সেকেন্ড রিট্রাই) আটকে থাকত। after() দিয়ে
   // রেসপন্সের পরে ব্যাকগ্রাউন্ডে পাঠানো হচ্ছে — অ্যাডমিন সাথে সাথে পরের কাজে
   // যেতে পারবে, লাইভ সাইটের ক্যাশ তাও কয়েক সেকেন্ডের মধ্যেই রিফ্রেশ হবে।
-  after(() => { revalidateVangcurCatalog(); });
+  after(async () => { await revalidateVangcurCatalog(); });
   return { ok: true, groupId };
 }
 
 export async function unlinkColorVariant(productId: number): Promise<{ ok: boolean; message?: string }> {
   await requireAdmin();
+  if (!isValidPositiveIntId(productId)) return { ok: false, message: 'প্রোডাক্ট আইডি সঠিক নয়' };
   const supabase = createServiceRoleClient();
   const { error } = await supabase.from(TABLE).update({ color_group_id: null }).eq('id', productId);
   if (error) return { ok: false, message: error.message };
@@ -578,7 +588,7 @@ export async function unlinkColorVariant(productId: number): Promise<{ ok: boole
   // ৪ সেকেন্ড (+ ব্যর্থ হলে আরও ৪ সেকেন্ড রিট্রাই) আটকে থাকত। after() দিয়ে
   // রেসপন্সের পরে ব্যাকগ্রাউন্ডে পাঠানো হচ্ছে — অ্যাডমিন সাথে সাথে পরের কাজে
   // যেতে পারবে, লাইভ সাইটের ক্যাশ তাও কয়েক সেকেন্ডের মধ্যেই রিফ্রেশ হবে।
-  after(() => { revalidateVangcurCatalog(); });
+  after(async () => { await revalidateVangcurCatalog(); });
   return { ok: true };
 }
 export async function deleteProduct(id: number): Promise<{ ok: boolean; message?: string }> {
@@ -586,29 +596,28 @@ export async function deleteProduct(id: number): Promise<{ ok: boolean; message?
   if (!isValidPositiveIntId(id)) return { ok: false, message: 'প্রোডাক্ট আইডি সঠিক নয়' };
   const supabase = createServiceRoleClient();
   // লাইভ সাইটের আগের-স্লাগের পেজ মুছতে (ডিলিটের পর নাম আর পাওয়া যাবে না)
-  const { data: nameRow } = await supabase.from(TABLE).select('name').eq('id', id).maybeSingle();
+  const { data: nameRow } = await supabase.from(TABLE).select('name, imgs').eq('id', id).maybeSingle();
   const deletedName = typeof nameRow?.name === 'string' ? nameRow.name : undefined;
+  const deletedImgs = Array.isArray(nameRow?.imgs) ? (nameRow.imgs as string[]) : [];
   // ডিলিটের পর আর এগুলো জানার উপায় থাকবে না, অথচ নিচে রিভ্যালিডেশনের জন্য দরকার
   const { data: linkedPages } = await supabase
     .from(GUIDE_TABLE)
-    .select('slug, page_type')
+    .select('id, slug, page_type')
     .eq('product_id', id);
-
-  // [বাগফিক্স] আগে প্রোডাক্ট ডিলিট করলে শুধু custom_products থেকে রো-টা সরে যেত, কিন্তু
-  // এর সাথে লিংকড guide_pages রো-গুলো (slug-সহ) ডাটাবেজে "এতিম" (orphaned) হয়ে থেকে যেত।
-  // ফলে পরে একই প্রোডাক্ট/সাব পেজ আবার একই slug দিয়ে বানাতে গেলে createGuidePage()-এর
-  // uniqueness constraint "এই স্লাগ আগে থেকেই ব্যবহার হচ্ছে" বলে আটকে দিত — যদিও visible
-  // product list-এ সেই প্রোডাক্টটা অনেক আগেই "ডিলিট" হয়ে গেছে। প্রোডাক্ট ডিলিটের সাথে সাথে
-  // তার সব সাব পেজ url slug-সহ ডাটাবেজ থেকে পুরোপুরি মুছে ফেলাই এখন থেকে আসল আচরণ।
-  if (linkedPages && linkedPages.length > 0) {
-    const { error: guideDeleteError } = await supabase.from(GUIDE_TABLE).delete().eq('product_id', id);
-    if (guideDeleteError) {
-      return { ok: false, message: 'সাব পেজ ডিলিট ব্যর্থ: ' + guideDeleteError.message };
-    }
-  }
 
   const { error } = await supabase.from(TABLE).delete().eq('id', id);
   if (error) return { ok: false, message: error.message };
+
+  // প্রোডাক্ট সফলভাবে মুছে যাওয়ার পর সংশ্লিষ্ট সাব-পেজগুলো id ধরে মুছি যাতে অরফান slug না থাকে
+  if (linkedPages && linkedPages.length > 0) {
+    const linkedIds = linkedPages.map((p) => p.id as string).filter(Boolean);
+    if (linkedIds.length > 0) {
+      const { error: guideDeleteError } = await supabase.from(GUIDE_TABLE).delete().in('id', linkedIds);
+      if (guideDeleteError) {
+        console.warn('[products] সাব পেজ ডিলিট ব্যর্থ:', guideDeleteError.message);
+      }
+    }
+  }
 
   revalidatePath('/products');
   invalidateProductsData();
@@ -616,7 +625,10 @@ export async function deleteProduct(id: number): Promise<{ ok: boolean; message?
   // ৪ সেকেন্ড (+ ব্যর্থ হলে আরও ৪ সেকেন্ড রিট্রাই) আটকে থাকত। after() দিয়ে
   // রেসপন্সের পরে ব্যাকগ্রাউন্ডে পাঠানো হচ্ছে — অ্যাডমিন সাথে সাথে পরের কাজে
   // যেতে পারবে, লাইভ সাইটের ক্যাশ তাও কয়েক সেকেন্ডের মধ্যেই রিফ্রেশ হবে।
-  after(() => { revalidateVangcurCatalog({ productId: id, changeType: 'deleted', ...(deletedName !== undefined ? { previousName: deletedName } : {}) }); });
+  after(async () => {
+    await revalidateVangcurCatalog({ productId: id, changeType: 'deleted', ...(deletedName !== undefined ? { previousName: deletedName } : {}) });
+    if (deletedImgs.length) await deleteFromR2ByUrls(deletedImgs);
+  });
 
   // ডিলিট হওয়া সাব পেজগুলোর লাইভ URL রিভ্যালিডেট করা — best-effort, ব্যর্থ হলেও প্রোডাক্ট
   // ডিলিট আটকাবে না (revalidateGuidePage নিজেই ৫ সেকেন্ড টাইমআউট + সাইলেন্ট ফেইল হ্যান্ডল করে)
@@ -692,7 +704,7 @@ export async function updateStock(id: number, stock: number): Promise<{ ok: bool
 
   // 📣 Recovery Hub: স্টক ০ থেকে বাড়লে "স্টকে ফিরেছে" সিগন্যাল (হাবের /stock পেজে জানাতে-হবে তালিকা)
   if (previousStock <= 0 && stock > 0) {
-    after(() => { sendRestockSignal(id, stock); });
+    after(async () => { await sendRestockSignal(id, stock); });
   }
 
   revalidatePath('/products');
@@ -701,7 +713,7 @@ export async function updateStock(id: number, stock: number): Promise<{ ok: bool
   // ৪ সেকেন্ড (+ ব্যর্থ হলে আরও ৪ সেকেন্ড রিট্রাই) আটকে থাকত। after() দিয়ে
   // রেসপন্সের পরে ব্যাকগ্রাউন্ডে পাঠানো হচ্ছে — অ্যাডমিন সাথে সাথে পরের কাজে
   // যেতে পারবে, লাইভ সাইটের ক্যাশ তাও কয়েক সেকেন্ডের মধ্যেই রিফ্রেশ হবে।
-  after(() => { revalidateVangcurCatalog({ productId: id, changeType: 'stock' }); });
+  after(async () => { await revalidateVangcurCatalog({ productId: id, changeType: 'stock' }); });
   return { ok: true };
 }
 
@@ -720,7 +732,7 @@ export async function updateBadge(id: number, badge: string): Promise<{ ok: bool
   // ৪ সেকেন্ড (+ ব্যর্থ হলে আরও ৪ সেকেন্ড রিট্রাই) আটকে থাকত। after() দিয়ে
   // রেসপন্সের পরে ব্যাকগ্রাউন্ডে পাঠানো হচ্ছে — অ্যাডমিন সাথে সাথে পরের কাজে
   // যেতে পারবে, লাইভ সাইটের ক্যাশ তাও কয়েক সেকেন্ডের মধ্যেই রিফ্রেশ হবে।
-  after(() => { revalidateVangcurCatalog({ productId: id, changeType: 'badge' }); });
+  after(async () => { await revalidateVangcurCatalog({ productId: id, changeType: 'badge' }); });
   return { ok: true };
 }
 
@@ -740,7 +752,8 @@ export interface ReorderUpdate {
 // শুধু ওই কয়েকটা (সর্বোচ্চ এক পেজ) সারির sort_order আপডেট করে, বাকি টেবিল অক্ষত।
 export async function reorderProducts(updates: ReorderUpdate[]): Promise<{ ok: boolean; message?: string }> {
   await requireAdmin();
-  if (!updates.length) return { ok: true };
+  if (!Array.isArray(updates) || !updates.length) return { ok: true };
+  if (updates.length > 200 || !updates.every((u) => isValidPositiveIntId(u?.id) && Number.isFinite(u?.sort_order))) return { ok: false, message: 'রিঅর্ডার ডেটা সঠিক নয়' };
   const supabase = createServiceRoleClient();
   const { error } = await supabase.rpc('admin_reorder_products', { p_updates: updates });
   if (error) return { ok: false, message: error.message };
@@ -750,7 +763,7 @@ export async function reorderProducts(updates: ReorderUpdate[]): Promise<{ ok: b
   // ৪ সেকেন্ড (+ ব্যর্থ হলে আরও ৪ সেকেন্ড রিট্রাই) আটকে থাকত। after() দিয়ে
   // রেসপন্সের পরে ব্যাকগ্রাউন্ডে পাঠানো হচ্ছে — অ্যাডমিন সাথে সাথে পরের কাজে
   // যেতে পারবে, লাইভ সাইটের ক্যাশ তাও কয়েক সেকেন্ডের মধ্যেই রিফ্রেশ হবে।
-  after(() => { revalidateVangcurCatalog(); });
+  after(async () => { await revalidateVangcurCatalog(); });
   return { ok: true };
 }
 
@@ -766,7 +779,7 @@ export async function moveProductToEdge(id: number, edge: 'top' | 'bottom'): Pro
   if (error) return { ok: false, message: error.message };
   revalidatePath('/products');
   invalidateProductsData();
-  after(() => { revalidateVangcurCatalog(); });
+  after(async () => { await revalidateVangcurCatalog(); });
   return { ok: true };
 }
 
@@ -779,7 +792,7 @@ export async function moveProductToPosition(id: number, position: number): Promi
   if (error) return { ok: false, message: error.message };
   revalidatePath('/products');
   invalidateProductsData();
-  after(() => { revalidateVangcurCatalog(); });
+  after(async () => { await revalidateVangcurCatalog(); });
   return { ok: true };
 }
 
