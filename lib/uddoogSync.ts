@@ -25,6 +25,12 @@ export async function getUddoogSetting<T>(key: string, fallback: T): Promise<T> 
 
 export async function setUddoogSetting(key: string, value: unknown): Promise<void> {
   const supabase = createServiceRoleClient();
+  // value কলাম NOT NULL: null মানে "সেটিংটা মুছে ফেলা" (getUddoogSetting তখন ফলব্যাক দেয়)
+  if (value === null || value === undefined) {
+    const { error: delError } = await supabase.from(SETTINGS).delete().eq('key', key);
+    if (delError) throw new Error('সেটিং সেভ ব্যর্থ: ' + delError.message);
+    return;
+  }
   const { error } = await supabase
     .from(SETTINGS)
     .upsert({ key, value, updated_at: new Date().toISOString() }, { onConflict: 'key' });
