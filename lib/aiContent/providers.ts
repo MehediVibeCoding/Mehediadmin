@@ -1,5 +1,5 @@
 // তিনটা বাইরের সেবা: Gemini (লেখক), Tavily (ওয়েব সার্চ), Cloudflare Workers AI (অডিটর)।
-// ⚠️ শুধু সার্ভারে চলে। চাবি: GEMINI_API_KEY, TAVILY_API_KEY, CF_AI_ACCOUNT_ID, CF_AI_API_TOKEN
+// ⚠️ শুধু সার্ভারে চলে। চাবি: GEMINI_API_KEY (+ GEMINI_API_KEY_2..6), TAVILY_API_KEY, CF_AI_ACCOUNT_ID, CF_AI_API_TOKEN
 import type { SearchHit } from './types';
 
 export const AUDITOR_MODEL = '@cf/openai/gpt-oss-120b';
@@ -45,18 +45,43 @@ export function parseJson(text: string): Record<string, unknown> {
   }
 }
 
-function geminiKey(): string {
-  const k = process.env.GEMINI_API_KEY;
-  if (!k) throw new ProviderError('GEMINI_API_KEY সেট করা নেই');
-  return k;
+export interface GeminiKeyEntry { id: string; label: string; key: string }
+
+const GEMINI_SLOTS: [string, string, string[]][] = [
+  ['k1', 'Key 1', ['GEMINI_API_KEY', 'GEMINI_API_KEY_1']],
+  ['k2', 'Key 2', ['GEMINI_API_KEY_2']],
+  ['k3', 'Key 3', ['GEMINI_API_KEY_3']],
+  ['k4', 'Key 4', ['GEMINI_API_KEY_4']],
+  ['k5', 'Key 5', ['GEMINI_API_KEY_5']],
+  ['k6', 'Key 6', ['GEMINI_API_KEY_6']],
+];
+
+export function getGeminiKeys(): GeminiKeyEntry[] {
+  const out: GeminiKeyEntry[] = [];
+  const seen = new Set<string>();
+  for (const [id, label, envs] of GEMINI_SLOTS) {
+    const val = envs.map((e) => process.env[e]?.trim()).find(Boolean);
+    if (val && !seen.has(val)) {
+      seen.add(val);
+      out.push({ id, label, key: val });
+    }
+  }
+  return out;
 }
 
-export async function listGeminiModels(): Promise<string[]> {
-  const j = await call(`${GEMINI}/models?pageSize=1000`, { headers: { 'x-goog-api-key': geminiKey() } }, 8000, 'Gemini');
+let modelCache: { at: number; list: string[] } | null = null;
+
+export async function listGeminiModels(apiKey?: string, useCache = true): Promise<string[]> {
+  if (useCache && modelCache && Date.now() - modelCache.at < 600_000) return modelCache.list;
+  const key = apiKey || getGeminiKeys()[0]?.key;
+  if (!key) throw new ProviderError('GEMINI_API_KEY সেট করা নেই');
+  const j = await call(`${GEMINI}/models?pageSize=1000`, { headers: { 'x-goog-api-key': key } }, 8000, 'Gemini');
   const models = (j.models || []) as { name: string; supportedGenerationMethods?: string[] }[];
-  return models
+  const list = models
     .filter((m) => m.supportedGenerationMethods?.includes('generateContent'))
     .map((m) => m.name.replace(/^models\//, ''));
+  if (list.length) modelCache = { at: Date.now(), list };
+  return list;
 }
 
 /** সেটিংসে নাম না দিলে তালিকা থেকে helium / hydrogen নিজে বেছে নেয় */
@@ -66,12 +91,14 @@ export function pickModels(all: string[], model1: string, model2: string): strin
   return Array.from(new Set([model1.trim() || best('helium'), model2.trim() || best('hydrogen')].filter(Boolean) as string[]));
 }
 
-export async function geminiJson(model: string, system: string, user: string, timeoutMs: number) {
+export async function geminiJson(model: string, system: string, user: string, timeoutMs: number, apiKey?: string) {
+  const key = apiKey || getGeminiKeys()[0]?.key;
+  if (!key) throw new ProviderError('GEMINI_API_KEY সেট করা নেই');
   const j = await call(
     `${GEMINI}/models/${encodeURIComponent(model)}:generateContent`,
     {
       method: 'POST',
-      headers: { 'x-goog-api-key': geminiKey(), 'Content-Type': 'application/json' },
+      headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: system }] },
         contents: [{ role: 'user', parts: [{ text: user }] }],

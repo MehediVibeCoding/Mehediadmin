@@ -14,8 +14,11 @@ import { BTN as PRIMARY, BTN_DANGER, BTN_LIGHT as GHOST, BTN_SKY, CARD, Chips, E
 type View = 'review' | 'queue' | 'done' | 'settings';
 type Ask = { title: string; message: string; label: string; tone?: 'danger' | 'brand'; run: () => void };
 
-const friendly = (e: string) =>
-  /HTTP (429|503)/.test(e) ? 'Google এখন ব্যস্ত, নিজে থেকেই আবার চেষ্টা হবে' : /সময় শেষ|সংযোগ ব্যর্থ/.test(e) ? 'উত্তর আসতে দেরি হয়েছে, আবার চেষ্টা হবে' : e.slice(0, 120);
+const friendly = (e: string) => {
+  const tag = e.match(/^\[(Key \d+)\]\s*/)?.[1];
+  const msg = /HTTP (429|503)/.test(e) ? 'Google এখন ব্যস্ত, নিজে থেকেই আবার চেষ্টা হবে' : /সময় শেষ|সংযোগ ব্যর্থ/.test(e) ? 'উত্তর আসতে দেরি হয়েছে, আবার চেষ্টা হবে' : e.slice(0, 120);
+  return tag && !msg.startsWith(`[${tag}]`) ? `[${tag}] ${msg}` : msg;
+};
 type State = { config: AiConfig; rows: AiRow[] };
 
 const FIELD = 'w-full rounded-2xl border border-border-base/90 bg-white px-4 py-3 font-body text-[13.5px] font-medium leading-relaxed text-ink focus:border-brand-light';
@@ -222,7 +225,9 @@ export default function UddoogAiTab({ onChanged }: { onChanged: () => void }) {
   const auto = state?.config.auto;
   useEffect(() => {
     if (!auto) return;
-    const t = setInterval(reload, 30_000);
+    const t = setInterval(() => {
+      if (document.visibilityState === 'visible') reload();
+    }, 30_000);
     return () => clearInterval(t);
   }, [auto, reload]);
 

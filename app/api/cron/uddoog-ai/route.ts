@@ -1,7 +1,7 @@
 import { timingSafeEqual } from 'crypto';
 import { NextResponse, type NextRequest } from 'next/server';
 import { createServiceRoleClient } from '@/lib/supabase/server';
-import { getAiConfig, processNextStep } from '@/lib/aiContent/pipeline';
+import { getAiConfig, processBatchSteps } from '@/lib/aiContent/pipeline';
 
 // pg_cron প্রতি ২ মিনিটে এখানে আসে (অটো চালু থাকলে)। চাবি ডাটাবেজের uddoog_ai_secret টেবিলে।
 export const dynamic = 'force-dynamic';
@@ -15,5 +15,5 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: 'unauthorized' }, { status: 401 });
   }
   if (!(await getAiConfig()).auto) return NextResponse.json({ ok: true, state: 'off' });
-  return NextResponse.json({ ok: true, ...(await processNextStep()) });
+  return NextResponse.json({ ok: true, ...(await processBatchSteps(3)) });
 }

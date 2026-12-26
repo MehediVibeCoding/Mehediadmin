@@ -5,10 +5,10 @@ import { getUddoogSetting, setUddoogSetting } from '@/lib/uddoogSync';
 import { ensureProductImages } from '@/lib/uddoogImages';
 import { checkDraft, normalizeDraft, oldPrice } from './checks';
 import {
-  AUDITOR_MODEL, ProviderError, cloudflareJson, geminiJson, listGeminiModels, pickModels, tavilySearch,
+  AUDITOR_MODEL, ProviderError, cloudflareJson, geminiJson, getGeminiKeys, listGeminiModels, pickModels, tavilySearch, type GeminiKeyEntry,
 } from './providers';
 import { AUDITOR_SYSTEM, DEFAULT_RULES, WRITER_SYSTEM } from './rules';
-import type { AiConfig, AiPause, Flag, Note, ProductContent, SearchHit, StepResult } from './types';
+import type { AiConfig, AiKeyStatus, AiPause, Flag, Note, ProductContent, SearchHit, StepResult } from './types';
 
 export const JOBS = 'uddoog_ai_jobs';
 export const CONTENT_COLUMNS = 'name_bn, desc_text, features, specs, quick_specs_text, packaging_content, power_info, info_boxes, faqs, meta_title, meta_description, og_description, brand, badge, old';
@@ -100,15 +100,63 @@ const opening = (s: string) => s.trim().split(/\s+/).slice(0, 4).join(' ');
 /** একই ক্যাটাগরির অন্য খসড়ার হিরোর প্রথম বাক্য, যাতে শুরুটা আলাদা হয় */
 async function otherOpenings(productId: number, cat: string): Promise<string[]> {
   const db = createServiceRoleClient();
-  const { data: jobs } = await db.from(JOBS).select('product_id, draft').not('draft', 'is', null).neq('product_id', productId).order('updated_at', { ascending: false }).limit(40);
+  const { data: jobs } = await db.from(JOBS).select('product_id, first_desc:draft->>desc_text').not('draft', 'is', null).neq('product_id', productId).order('updated_at', { ascending: false }).limit(40);
   if (!jobs?.length) return [];
   const { data: same } = await db.from('custom_products').select('id').eq('cat', cat).in('id', jobs.map((j) => j.product_id));
   const ids = new Set((same || []).map((p) => Number(p.id)));
   return jobs.filter((j) => ids.has(Number(j.product_id)))
-    .map((j) => String((j.draft as ProductContent).desc_text || '').split(/[।?!\n]/)[0].trim()).filter(Boolean).slice(0, 8);
+    .map((j) => String((j as { first_desc?: string | null }).first_desc || '').split(/[।?!\n]/)[0].trim()).filter(Boolean).slice(0, 8);
 }
 
-async function writeStep(job: Job, cfg: AiConfig, deadline: number): Promise<StepResult> {
+type PauseEntry = { until: string; kind: 'minute' | 'day' | 'error'; error?: string };
+type PauseMap = Record<string, PauseEntry>;
+const KEY_PAUSES = 'ai_key_pauses';
+let pauseMutex = Promise.resolve();
+
+async function loadKeyPauses(): Promise<PauseMap> {
+  const raw = await getUddoogSetting<PauseMap>(KEY_PAUSES, {});
+  const now = Date.now();
+  const out: PauseMap = {};
+  for (const [id, p] of Object.entries(raw || {})) {
+    if (p?.until && Date.parse(p.until) > now) out[id] = p;
+  }
+  return out;
+}
+
+async function markKeyPaused(id: string, kind: PauseEntry['kind'], waitMs: number, error?: string): Promise<PauseMap> {
+  let latest: PauseMap = {};
+  pauseMutex = pauseMutex.then(async () => {
+    const cur = await loadKeyPauses();
+    cur[id] = { until: new Date(Date.now() + waitMs).toISOString(), kind, ...(error ? { error: error.slice(0, 140) } : {}) };
+    await setUddoogSetting(KEY_PAUSES, cur);
+    latest = cur;
+  }).catch(() => {});
+  await pauseMutex;
+  return latest;
+}
+
+export async function getKeyStatuses(): Promise<AiKeyStatus[]> {
+  const [keys, pauses] = await Promise.all([Promise.resolve(getGeminiKeys()), loadKeyPauses()]);
+  return keys.map((k) => {
+    const p = pauses[k.id];
+    return p ? { id: k.id, label: k.label, state: p.kind, until: p.until, error: p.error } : { id: k.id, label: k.label, state: 'ok' };
+  });
+}
+
+const SLOT_HINTS = [
+  'এই প্রোডাক্টের হিরোর প্রথম বাক্য শুরু করো এর আসল ব্যবহার বা মূল সংখ্যা দিয়ে।',
+  'এই প্রোডাক্টের হিরোর প্রথম বাক্য শুরু করো এর ডিজাইন বা দৈনন্দিন সুবিধার মুহূর্ত দিয়ে।',
+  'এই প্রোডাক্টের হিরোর প্রথম বাক্য শুরু করো ক্রেতার একটা সাধারণ প্রয়োজন বা পার্থক্য দিয়ে।',
+];
+
+async function writeStep(
+  job: Job,
+  cfg: AiConfig,
+  deadline: number,
+  preferredKeyIdx: number,
+  models: string[],
+  slotHint?: string,
+): Promise<StepResult> {
   const { product, supplier } = await loadSource(job.product_id);
   // বাছাইয়ের সময় ছবি আনা হয় না; লেখার আগে এখানে আসে (না পারলে প্রকাশের সময় আবার চেষ্টা হয়)
   await ensureProductImages(job.product_id).catch(() => false);
@@ -124,47 +172,73 @@ async function writeStep(job: Job, cfg: AiConfig, deadline: number): Promise<Ste
     }
   }
 
-  const models = pickModels(await listGeminiModels(), cfg.model1, cfg.model2);
   if (!models.length) throw new Error('helium বা hydrogen মডেল পাওয়া যায়নি। সেটিংসে মডেলের নাম লিখুন।');
 
   const avoid = await otherOpenings(job.product_id, String(product.cat || ''));
   const user = [
     avoid.length ? `<AVOID_OPENINGS>\n${avoid.join('\n')}\n</AVOID_OPENINGS>` : '',
+    slotHint ? `<STYLE_HINT>${slotHint}</STYLE_HINT>` : '',
     sourceBlock(supplier, hits),
     `<OWNER_NOTES>\n${cfg.rules}\n</OWNER_NOTES>`,
     job.feedback && job.draft ? `আগের খসড়ার শুধু নিচের সমস্যাগুলো ঠিক করো। JSON-এ কেবল যে অংশ বদলেছ সেই key দাও, বাকিগুলো বাদ দাও:\n${job.feedback}\n<PREVIOUS>${JSON.stringify(job.draft)}</PREVIOUS>` : '',
   ].filter(Boolean).join('\n\n');
 
+  const allKeys = getGeminiKeys();
+  const rotated: GeminiKeyEntry[] = allKeys.map((_, i) => allKeys[(preferredKeyIdx + i) % allKeys.length]);
+
   let raw: Record<string, unknown> | null = null;
   let used = '';
-  const limits: ProviderError[] = [];
+  let usedKeyLabel = '';
   let lastError = '';
-  for (const model of models) {
-    const left = deadline - Date.now();
-    if (left < 8000) break;
-    try {
-      // প্রথম মডেল যেন পুরো সময় খেয়ে না ফেলে, পরেরটার জন্য সময় থাকে
-      const isLast = model === models[models.length - 1];
-      raw = await geminiJson(model, WRITER_SYSTEM, user, isLast ? left : Math.min(left, 180_000));
-      used = model;
-      break;
-    } catch (e) {
-      lastError = e instanceof Error ? e.message : String(e);
-      if (e instanceof ProviderError && e.status === 429) limits.push(e);
+
+  for (const keyEntry of rotated) {
+    const pauses = await loadKeyPauses();
+    if (pauses[keyEntry.id]) continue;
+    if (deadline - Date.now() < 8000) break;
+
+    const limits: ProviderError[] = [];
+    let fatalKeyError = false;
+    for (const model of models) {
+      const left = deadline - Date.now();
+      if (left < 8000) break;
+      try {
+        raw = await geminiJson(model, WRITER_SYSTEM, user, Math.min(left, 110_000), keyEntry.key);
+        used = model;
+        usedKeyLabel = keyEntry.label;
+        break;
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        lastError = `[${keyEntry.label}] ${msg}`;
+        if (e instanceof ProviderError && e.status === 429) {
+          limits.push(e);
+        } else if (e instanceof ProviderError && (e.status === 401 || e.status === 403)) {
+          await markKeyPaused(keyEntry.id, 'error', 15 * 60_000, msg);
+          fatalKeyError = true;
+          break;
+        }
+      }
     }
-  }
-  if (!raw) {
-    if (limits.length === models.length) {
-      // সব মডেলের দিনের সীমা শেষ হলেই লম্বা বিরতি; নইলে Google যতক্ষণ বলেছে ততক্ষণ (সাধারণত ১ থেকে ২ মিনিট)
+    if (raw) break;
+    if (!fatalKeyError && limits.length === models.length) {
       const daily = limits.every((l) => l.daily);
       const waits = limits.filter((l) => !l.daily).map((l) => l.retryMs || 90_000);
       const wait = daily ? msToPacificMidnight() : Math.min(Math.max(30_000, Math.min(...waits)), 10 * 60_000);
-      const pause: AiPause = { until: new Date(Date.now() + wait).toISOString(), kind: daily ? 'day' : 'minute' };
+      await markKeyPaused(keyEntry.id, daily ? 'day' : 'minute', wait, lastError);
+    }
+  }
+
+  if (!raw) {
+    const pauses = await loadKeyPauses();
+    const freeNow = allKeys.filter((k) => !pauses[k.id]);
+    if (!freeNow.length && allKeys.length > 0) {
+      const entries = Object.values(pauses);
+      const earliest = entries.reduce((min, e) => (Date.parse(e.until) < Date.parse(min.until) ? e : min), entries[0]);
+      const allDaily = entries.every((e) => e.kind === 'day');
+      const pause: AiPause = { until: earliest.until, kind: allDaily ? 'day' : 'minute' };
       await setUddoogSetting('ai_pause_until', pause.until);
       await setUddoogSetting('ai_pause', pause);
-      // সীমার কারণে থামা ব্যর্থতা হিসেবে গোনা হয় না
       await save(job.product_id, { attempts: job.attempts });
-      return { state: 'paused', message: daily ? 'আজকের AI সীমা শেষ।' : 'AI-এর মিনিটের সীমা শেষ, একটু পরেই আবার চলবে।' };
+      return { state: 'paused', message: allDaily ? 'সব Key-র আজকের সীমা শেষ।' : 'সব Key-র মিনিটের সীমা শেষ, একটু পরেই আবার চলবে।' };
     }
     throw new Error(lastError || 'লেখা শেষ হয়নি');
   }
@@ -181,14 +255,15 @@ async function writeStep(job: Job, cfg: AiConfig, deadline: number): Promise<Ste
   draft.old = oldPrice(Number(product.price) || 0, market, job.product_id);
   if (NO_POWER.test(String(product.name))) draft.power_info = '';
   if (!draft.desc_text) throw new Error('মডেল বিবরণ দেয়নি');
-  const patch = { draft, research: hits, writer_model: used, attempts: 0, error: null, base_hash: contentHash(product) };
+  const writerTag = usedKeyLabel ? `${used} (${usedKeyLabel})` : used;
+  const patch = { draft, research: hits, writer_model: writerTag, attempts: 0, error: null, base_hash: contentHash(product) };
   if (cfg.audit) {
     await save(job.product_id, { status: 'written', ...patch });
   } else {
     const notes = checkDraft(draft, `${supplier}\n${hits.map((h) => h.content).join('\n')}`);
     await finish({ ...job, draft }, notes, patch);
   }
-  return { state: 'worked', message: `লেখা হয়েছে: ${product.name}` };
+  return { state: 'worked', message: `লেখা হয়েছে (${usedKeyLabel}): ${product.name}` };
 }
 
 async function auditStep(job: Job, deadline: number): Promise<StepResult> {
@@ -227,42 +302,121 @@ function giveUpPatch(job: Job, reason: string): Record<string, unknown> {
     : { status: 'failed', error: reason };
 }
 
-export async function processNextStep(): Promise<StepResult> {
-  // Vercel Hobby সর্বোচ্চ ৩০০ সেকেন্ড; বড় মডেল (Helium) লিখতে কয়েক মিনিট নিতে পারে
-  const deadline = Date.now() + 285_000;
-  const pause = await getUddoogSetting<string | null>('ai_pause_until', null);
-  if (pause && Date.parse(pause) > Date.now()) return { state: 'paused', message: 'মডেলের সীমা শেষ, একটু পরে আবার চলবে।' };
+async function claimJobs(db: ReturnType<typeof createServiceRoleClient>, limit: number): Promise<{ jobs: Job[]; error?: string }> {
+  const { data, error } = await db.rpc('claim_uddoog_ai_jobs', { p_limit: limit });
+  if (!error) return { jobs: (data as Job[] | null) || [] };
+  // claim_uddoog_ai_jobs SQL এখনো না চালানো হলে পুরনো একক RPC দিয়ে ফলব্যাক
+  const jobs: Job[] = [];
+  const seen = new Set<number>();
+  for (let i = 0; i < limit; i++) {
+    const r = await db.rpc('claim_uddoog_ai_job');
+    if (r.error) return i === 0 ? { jobs: [], error: r.error.message } : { jobs };
+    const row = (r.data as Job[] | null)?.[0];
+    if (!row || seen.has(row.product_id)) break;
+    seen.add(row.product_id);
+    jobs.push(row);
+  }
+  return { jobs };
+}
+
+async function resolveModels(keys: GeminiKeyEntry[], cfg: AiConfig): Promise<string[]> {
+  for (const k of keys) {
+    try {
+      const list = await listGeminiModels(k.key, true);
+      const picked = pickModels(list, cfg.model1, cfg.model2);
+      if (picked.length) return picked;
+    } catch {
+      // পরের Key দিয়ে মডেল তালিকা নেওয়া হবে
+    }
+  }
+  return [];
+}
+
+export async function processBatchSteps(maxConcurrent = 3): Promise<StepResult> {
+  const deadline = Date.now() + 275_000;
+  const allKeys = getGeminiKeys();
+  if (!allKeys.length) return { state: 'error', message: 'GEMINI_API_KEY সেট করা নেই' };
+
+  const [pauses, cfg] = await Promise.all([loadKeyPauses(), getAiConfig()]);
+  const freeKeys = allKeys.filter((k) => !pauses[k.id]);
+  // কোনো Key ফ্রি হয়ে থাকলে পুরনো গ্লোবাল পজ পরিষ্কার রাখা
+  if (freeKeys.length) {
+    const prevGlobal = await getUddoogSetting<string | null>('ai_pause_until', null);
+    if (prevGlobal && Date.parse(prevGlobal) > Date.now()) await setUddoogSetting('ai_pause_until', null);
+  }
 
   const db = createServiceRoleClient();
-  // একবারে একটাই কাজ, নইলে অটো ও হাতে চালানো একসাথে মডেলের সীমা খেয়ে ফেলে
-  const { data: active } = await db.from(JOBS).select('product_id').in('status', ['queued', 'written']).is('error', null).gt('locked_until', new Date().toISOString()).limit(1);
-  if (active?.length) return { state: 'idle', message: 'পেছনে একটা লেখা এখন চলছে।' };
+  const { data: active } = await db.from(JOBS).select('product_id').in('status', ['queued', 'written']).is('error', null).gt('locked_until', new Date().toISOString()).limit(maxConcurrent);
+  const slots = Math.max(0, maxConcurrent - (active?.length || 0));
+  if (slots <= 0) return { state: 'idle', message: `পেছনে ${active?.length || maxConcurrent}টি কাজ এখন চলছে।` };
 
-  const { data, error } = await db.rpc('claim_uddoog_ai_job');
-  if (error) return { state: 'error', message: error.message };
-  const job = (data as Job[] | null)?.[0];
-  if (!job) {
+  const { jobs: claimed, error: claimErr } = await claimJobs(db, slots);
+  if (claimErr) return { state: 'error', message: claimErr };
+  if (!claimed.length) {
     const { count } = await db.from(JOBS).select('product_id', { count: 'exact', head: true }).in('status', ['queued', 'written']);
     return { state: 'idle', message: count ? 'বাকিগুলো একটু পরে আবার চেষ্টা হবে।' : 'লাইনে আর কিছু নেই।' };
   }
-  // কাজ শুরুর আগেই চেষ্টা গোনা হয়: সার্ভারের সময় শেষ হয়ে মাঝপথে কেটে গেলেও অনন্তবার চলবে না
-  if (job.attempts >= MAX_ATTEMPTS) {
-    await save(job.product_id, giveUpPatch(job, 'বারবার সময় শেষ হয়ে কাজ কেটে গেছে'));
-    return { state: 'error', message: `${MAX_ATTEMPTS} বার চেষ্টা করেও হয়নি, পরেরটায় যাচ্ছে।` };
-  }
-  await db.from(JOBS).update({ error: null, attempts: job.attempts + 1 }).eq('product_id', job.product_id);
 
-  try {
-    return job.status === 'written' ? await auditStep(job, deadline) : await writeStep(job, await getAiConfig(), deadline);
-  } catch (e) {
-    const message = (e instanceof Error ? e.message : String(e)).slice(0, 300);
-    const attempts = job.attempts + 1;
-    // Google ব্যস্ত বা সময় শেষ হলে ৫ মিনিট পরে আবার; সব মিলিয়ে সর্বোচ্চ ৩ বার
-    const busy = /HTTP (429|500|502|503|504)|সময় শেষ|সংযোগ ব্যর্থ/.test(message);
-    const keep: Record<string, unknown> = attempts < MAX_ATTEMPTS
-      ? { locked_until: busy ? new Date(Date.now() + 5 * 60_000).toISOString() : null }
-      : giveUpPatch(job, message);
-    await save(job.product_id, { attempts, error: message, ...keep });
-    return { state: 'error', message };
+  // ফ্রি Gemini Key যতগুলো আছে তার বেশি queued কাজ এখনই চালানো যাবে না — বাড়তিগুলোর লক ছেড়ে দিই
+  const runnable: { job: Job; keyIdx: number; slot: number }[] = [];
+  const releaseIds: number[] = [];
+  let qCursor = 0;
+  for (const job of claimed) {
+    if (job.status === 'queued') {
+      if (qCursor >= freeKeys.length) {
+        releaseIds.push(job.product_id);
+      } else {
+        const keyPos = allKeys.findIndex((k) => k.id === freeKeys[qCursor].id);
+        runnable.push({ job, keyIdx: Math.max(0, keyPos), slot: qCursor });
+        qCursor++;
+      }
+    } else {
+      runnable.push({ job, keyIdx: 0, slot: 0 });
+    }
   }
+  if (releaseIds.length) {
+    await db.from(JOBS).update({ locked_until: null }).in('product_id', releaseIds);
+  }
+  if (!runnable.length) {
+    return { state: 'paused', message: 'সব Gemini Key আপাতত বিরতিতে আছে, একটু পরে আবার চলবে।' };
+  }
+
+  const hasQueued = runnable.some((r) => r.job.status === 'queued');
+  const models = hasQueued ? await resolveModels(freeKeys, cfg) : [];
+  const multiQueued = runnable.filter((r) => r.job.status === 'queued').length > 1;
+
+  const outcomes = await Promise.allSettled(
+    runnable.map(async ({ job, keyIdx, slot }): Promise<StepResult> => {
+      if (job.attempts >= MAX_ATTEMPTS) {
+        await save(job.product_id, giveUpPatch(job, 'বারবার সময় শেষ হয়ে কাজ কেটে গেছে'));
+        return { state: 'error', message: `${MAX_ATTEMPTS} বার চেষ্টা করেও হয়নি, পরেরটায় যাচ্ছে।` };
+      }
+      await db.from(JOBS).update({ error: null, attempts: job.attempts + 1 }).eq('product_id', job.product_id);
+      try {
+        if (job.status === 'written') return await auditStep(job, deadline);
+        return await writeStep(job, cfg, deadline, keyIdx, models, multiQueued ? SLOT_HINTS[slot % SLOT_HINTS.length] : undefined);
+      } catch (e) {
+        const message = (e instanceof Error ? e.message : String(e)).slice(0, 300);
+        const attempts = job.attempts + 1;
+        const busy = /HTTP (429|500|502|503|504)|সময় শেষ|সংযোগ ব্যর্থ/.test(message);
+        const keep: Record<string, unknown> = attempts < MAX_ATTEMPTS
+          ? { locked_until: busy ? new Date(Date.now() + 5 * 60_000).toISOString() : null }
+          : giveUpPatch(job, message);
+        await save(job.product_id, { attempts, error: message, ...keep });
+        return { state: 'error', message };
+      }
+    }),
+  );
+
+  const results: StepResult[] = outcomes.map((o) =>
+    o.status === 'fulfilled' ? o.value : { state: 'error', message: o.reason instanceof Error ? o.reason.message : 'ব্যর্থ' },
+  );
+  const worked = results.filter((r) => r.state === 'worked');
+  const paused = results.filter((r) => r.state === 'paused');
+  const state: StepResult['state'] = worked.length ? 'worked' : paused.length === results.length ? 'paused' : results.some((r) => r.state === 'error') ? 'error' : 'idle';
+  return { state, message: results.map((r) => r.message).join(' | ').slice(0, 320) };
+}
+
+export async function processNextStep(): Promise<StepResult> {
+  return processBatchSteps(1);
 }
