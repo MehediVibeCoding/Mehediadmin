@@ -1,0 +1,116 @@
+From 11c8c0e1c0f7adbc308279f2d0fd6785489e39b1 Mon Sep 17 00:00:00 2001
+From: MehediVibeCoding <MehediVibeCoding@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 04:35:11 +0000
+Subject: [PATCH] fix: AI অটো-রানারে 'অনুমতি নেই' এরর (cron থেকে লগইন-চেকওয়ালা getCategories ডাকা হচ্ছিল)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+
+diff --git a/app/actions/categories.ts b/app/actions/categories.ts
+index 839e57356a480a9dd46a8f68f20202d6baf48aaa..c71943897af99ccd91131d4f33b4e43c3cb7bb37 100644
+--- a/app/actions/categories.ts
++++ b/app/actions/categories.ts
+@@ -9,6 +9,7 @@ import { DEFAULT_CATEGORIES, type CategoryOption } from '@/lib/constants/categor
+ import { sanitizeIcon } from '@/lib/sanitizeIcon';
+ import { sanitizeInput } from '@/lib/security';
++import { CATEGORIES_SETTING_KEY, loadCategories } from '@/lib/categoriesData';
+ 
+-const SETTING_KEY = 'vc_categories';
++const SETTING_KEY = CATEGORIES_SETTING_KEY;
+ 
+ // অডিট §২.১: আইকন ডাটাবেজে লেখার আগে সার্ভারেই স্যানিটাইজ + দৈর্ঘ্য সীমা
+@@ -17,32 +18,7 @@ function cleanIcon(raw: string | undefined): string {
+ }
+ 
+-// legacy getCats()-এর সমতুল্য — কোনো আলাদা "categories" টেবিল নেই, বরং
+-// store_settings key 'vc_categories'-এ owner-এর সেভ করা কাস্টম লিস্ট (JSON
+-// array) থাকলে সেটাই authority, না থাকলে DEFAULT_CATEGORIES fallback।
+ export async function getCategories(): Promise<CategoryOption[]> {
+   await requireAdmin();
+-  const supabase = createServiceRoleClient();
+-  const { data, error } = await supabase
+-    .from('store_settings')
+-    .select('setting_value')
+-    .eq('setting_key', SETTING_KEY)
+-    .maybeSingle();
+-
+-  if (error || !data?.setting_value) return DEFAULT_CATEGORIES;
+-
+-  try {
+-    const raw = data.setting_value;
+-    const parsed: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
+-    if (Array.isArray(parsed) && parsed.length) {
+-      return parsed.map((s: Partial<CategoryOption>) => ({
+-        id: s.id || '',
+-        name: s.name || s.id || '',
+-        icon: s.icon || '📦',
+-      }));
+-    }
+-  } catch {
+-    // parse ব্যর্থ হলে fallback-এই থাকো
+-  }
+-  return DEFAULT_CATEGORIES;
++  return loadCategories();
+ }
+ 
+diff --git a/lib/aiContent/pipeline.ts b/lib/aiContent/pipeline.ts
+index 2f4bd60efd63e912085a13f87e26dcfb8e085896..4c75ba4cf172d73733fd794512b767604ce27b0a 100644
+--- a/lib/aiContent/pipeline.ts
++++ b/lib/aiContent/pipeline.ts
+@@ -4,5 +4,5 @@ import { createServiceRoleClient } from '@/lib/supabase/server';
+ import { getUddoogSetting, setUddoogSetting } from '@/lib/uddoogSync';
+ import { ensureProductImages } from '@/lib/uddoogImages';
+-import { getCategories } from '@/app/actions/categories';
++import { loadCategories } from '@/lib/categoriesData';
+ import { checkDraft, normalizeDraft, oldPrice } from './checks';
+ import {
+@@ -186,5 +186,5 @@ async function writeStep(
+   await ensureProductImages(job.product_id).catch(() => false);
+ 
+-  const availableCats = await getCategories();
++  const availableCats = await loadCategories();
+   const validCatIds = availableCats.filter((c) => c.id !== 'all').map((c) => c.id);
+   const catListPrompt = availableCats
+diff --git a/lib/categoriesData.ts b/lib/categoriesData.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..d5ec7c6f8b2d24c8d9368145980846e5e6c7e2ba
+--- /dev/null
++++ b/lib/categoriesData.ts
+@@ -0,0 +1,35 @@
++import { createServiceRoleClient } from '@/lib/supabase/server';
++import { DEFAULT_CATEGORIES, type CategoryOption } from '@/lib/constants/categories';
++
++// লগইন-চেক ছাড়া পড়া: শুধু সার্ভারের ভেতরের কোডের জন্য (যেমন cron)।
++// এই ফাইলে 'use server' দেওয়া যাবে না, দিলে ব্রাউজার থেকেও ডাকা যাবে।
++export const CATEGORIES_SETTING_KEY = 'vc_categories';
++
++// legacy getCats()-এর সমতুল্য — কোনো আলাদা "categories" টেবিল নেই, বরং
++// store_settings key 'vc_categories'-এ owner-এর সেভ করা কাস্টম লিস্ট (JSON
++// array) থাকলে সেটাই authority, না থাকলে DEFAULT_CATEGORIES fallback।
++export async function loadCategories(): Promise<CategoryOption[]> {
++  const supabase = createServiceRoleClient();
++  const { data, error } = await supabase
++    .from('store_settings')
++    .select('setting_value')
++    .eq('setting_key', CATEGORIES_SETTING_KEY)
++    .maybeSingle();
++
++  if (error || !data?.setting_value) return DEFAULT_CATEGORIES;
++
++  try {
++    const raw = data.setting_value;
++    const parsed: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
++    if (Array.isArray(parsed) && parsed.length) {
++      return parsed.map((s: Partial<CategoryOption>) => ({
++        id: s.id || '',
++        name: s.name || s.id || '',
++        icon: s.icon || '📦',
++      }));
++    }
++  } catch {
++    // parse ব্যর্থ হলে fallback-এই থাকো
++  }
++  return DEFAULT_CATEGORIES;
++}
