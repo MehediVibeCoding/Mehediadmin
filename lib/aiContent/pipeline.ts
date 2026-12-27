@@ -8,6 +8,7 @@ import { checkDraft, normalizeDraft, oldPrice } from './checks';
 import {
   ProviderError, auditorJson, geminiJson, getAuditors, getGeminiKeys, listGeminiModels, pickModels, tavilyResearch, type AuditorEntry, type GeminiImagePart, type GeminiKeyEntry,
 } from './providers';
+import { flaggedKeys, mergeRevisedDraft } from './checks';
 import { AUDITOR_SYSTEM, DEFAULT_RULES, WRITER_SYSTEM } from './rules';
 import type { AiConfig, AiKeyStatus, AiPause, Flag, Note, ProductContent, SearchHit, StepResult } from './types';
 
@@ -20,14 +21,17 @@ export async function getAiConfig(): Promise<AiConfig> {
   return { ...DEFAULT_CONFIG, ...(await getUddoogSetting<Partial<AiConfig>>('ai_config', {})) };
 }
 
+const HASH_V1 = ['name', 'name_bn', 'desc_text', 'features', 'specs', 'quick_specs_text', 'packaging_content', 'power_info', 'info_boxes', 'faqs', 'meta_title', 'meta_description', 'og_description', 'brand', 'badge'];
+const HASH_V2 = [...HASH_V1, 'cats', 'color_name', 'color_swatch', 'img_alts', 'warranty'];
+const hashOf = (p: Record<string, unknown>, keys: string[]) => createHash('sha1').update(JSON.stringify(keys.map((k) => p[k] ?? ''))).digest('hex');
+
 export function contentHash(p: Record<string, unknown>): string {
-  const keys = [
-    'name', 'name_bn', 'desc_text', 'features', 'specs', 'quick_specs_text',
-    'packaging_content', 'power_info', 'info_boxes', 'faqs', 'meta_title',
-    'meta_description', 'og_description', 'brand', 'badge'
-  ];
-  const payload = keys.map((k) => p[k] ?? '');
-  return createHash('sha1').update(JSON.stringify(payload)).digest('hex');
+  return `v2:${hashOf(p, HASH_V2)}`;
+}
+
+/** পুরনো (v1) ছাপ পুরনো ঘরগুলো দিয়েই মেলানো হয়, তাই আগের খসড়ায় ভুল সতর্কতা আসে না */
+export function hashMatches(stored: string, p: Record<string, unknown>): boolean {
+  return stored.startsWith('v2:') ? stored === contentHash(p) : stored === hashOf(p, HASH_V1);
 }
 
 interface Job {
@@ -63,7 +67,7 @@ async function loadSource(productId: number) {
     `Name: ${cat.name}`,
     cat.brand ? `Brand: ${cat.brand}` : '',
     `Category: ${product.cat}`,
-    String(cat.description || '').replace(/<\/(p|li|h\d|div)>|<br[^>]*>/gi, '\n').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/[ \t]+/g, ' ').slice(0, 6000),
+    String(cat.description || '').replace(/<\/(p|li|h\d|div)>|<br[^>]*>/gi, '\n').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/[ \t]+/g, ' ').slice(0, 9000),
   ].filter(Boolean).join('\n');
   return { product, supplier };
 }
@@ -71,20 +75,29 @@ async function loadSource(productId: number) {
 const sourceBlock = (supplier: string, hits: SearchHit[]) =>
   `<SUPPLIER>\n${supplier}\n</SUPPLIER>\n<WEB>\n${hits.map((h) => `[${h.url}] ${h.title}\n${h.content}`).join('\n\n') || 'নেই'}\n</WEB>`;
 
-/** অডিটরের জন্য ছোট সংস্করণ: Groq ফ্রিতে মিনিটে ~8K টোকেনের সীমা, তাই ওয়েবের অংশ ছাঁটা (লেখক পুরোটাই পায়) */
-const AUDIT_SUPPLIER_CHARS = 5000;
-const AUDIT_WEB_CHARS = 3500;
-const auditSourceBlock = (supplier: string, hits: SearchHit[]) => {
-  let left = AUDIT_WEB_CHARS;
+/** অডিটরের সোর্স: সংখ্যা ও স্পেক-ওয়ালা লাইন আগে, যাতে আসল তথ্য কাটা না পড়ে। Groq ফ্রি-র টোকেন সীমা ছোট, তাই ওর বাজেট আলাদা */
+const SMALL = { supplier: 5000, web: 3500, per: 700 };
+const LARGE = { supplier: 7000, web: 11000, per: 1800 };
+const specFirst = (s: string) => {
+  const parts = s.split(/\n+|(?<=[.!?।])\s+/).filter(Boolean);
+  const hasSpec = (x: string) => /\d|:|package|box|material|colou?r/i.test(x);
+  return [...parts.filter(hasSpec), ...parts.filter((x) => !hasSpec(x))].join('\n');
+};
+const auditSourceBlock = (supplier: string, hits: SearchHit[], budget: typeof SMALL) => {
+  let left = budget.web;
   const kept: SearchHit[] = [];
   for (const h of hits) {
     if (left < 200) break;
-    const content = h.content.slice(0, Math.min(600, left));
+    const content = specFirst(h.content).slice(0, Math.min(budget.per, left));
     left -= content.length;
     kept.push({ ...h, content });
   }
-  return sourceBlock(supplier.slice(0, AUDIT_SUPPLIER_CHARS), kept);
+  return sourceBlock(supplier.slice(0, budget.supplier), kept);
 };
+
+const productBlock = (p: Record<string, unknown>) =>
+  `<PRODUCT>\nprice: ${p.price}\ncategory: ${p.cat}\nwarranty: ${p.warranty || ''}\nimages: ${imageUrls(p).length}\n</PRODUCT>`;
+export const imageUrls = (p: Record<string, unknown>) => (Array.isArray(p.imgs) ? (p.imgs as unknown[]).filter((u): u is string => typeof u === 'string' && u.startsWith('http')) : []);
 
 const flagOf = (notes: Note[]): Flag => (notes.some((n) => n.level === 'red') ? 'red' : notes.some((n) => !/বক্সের তথ্য|দুই রকম/.test(n.text)) ? 'yellow' : 'green');
 
@@ -100,7 +113,7 @@ function msToPacificMidnight(): number {
 
 /** সমস্যা থাকলে লেখককে একবার শুধরানোর সুযোগ, তারপর অনুমোদনের তালিকায় */
 async function finish(job: Job, notes: Note[], extra: Record<string, unknown> = {}) {
-  const fixable = notes.filter((n) => n.level === 'red');
+  const fixable = notes.filter((n) => n.level === 'red' || n.fix);
   if (fixable.length && job.revisions < 1) {
     await save(job.product_id, {
       status: 'queued', revisions: job.revisions + 1, attempts: 0,
@@ -111,29 +124,31 @@ async function finish(job: Job, notes: Note[], extra: Record<string, unknown> = 
   await save(job.product_id, { status: 'ready', flag: flagOf(notes), notes, feedback: null, error: null, ...extra, attempts: 0 });
 }
 
-const NO_POWER = /power\s*bank|পাওয়ার ব্যাংক/i;
-const RAW_KEYS: Record<string, keyof ProductContent> = {
-  nameBn: 'name_bn', hero: 'desc_text', features: 'features', specs: 'specs', quickSpecs: 'quick_specs_text', packaging: 'packaging_content',
-  powerInfo: 'power_info', infoBoxes: 'info_boxes', faqs: 'faqs', metaTitle: 'meta_title', metaDescription: 'meta_description', ogDescription: 'og_description',
-  brand: 'brand', badge: 'badge',
-};
+// শুধু যেগুলোতে আলাদা পাওয়ার সংযোগের কথা বলার কিছু নেই
+const NO_POWER = /power\s*bank|পাওয়ার ব্যাংক|\bcharger\b|\bcable\b|\badapter\b|earbuds?|\btws\b|headphone|headset|\bmouse\b|keyboard|\bbottle\b|tripod|gimbal|\bmic(rophone)?\b|\bwatch\b|showpiece/i;
 const opening = (s: string) => s.trim().split(/\s+/).slice(0, 4).join(' ');
 
-/** একই ক্যাটাগরির অন্য খসড়ার হিরোর প্রথম বাক্য, যাতে শুরুটা আলাদা হয় */
-async function otherOpenings(productId: number, cat: string): Promise<string[]> {
+/** একই ক্যাটাগরির অন্য খসড়া ও লাইভ প্রোডাক্টের হিরোর প্রথম বাক্য, সাথে ব্যবহৃত meta title */
+async function otherProducts(productId: number, cat: string): Promise<{ openings: string[]; titles: Set<string> }> {
   const db = createServiceRoleClient();
-  const { data: jobs } = await db.from(JOBS).select('product_id, first_desc:draft->>desc_text').not('draft', 'is', null).neq('product_id', productId).order('updated_at', { ascending: false }).limit(40);
-  if (!jobs?.length) return [];
-  const { data: same } = await db.from('custom_products').select('id').eq('cat', cat).in('id', jobs.map((j) => j.product_id));
-  const ids = new Set((same || []).map((p) => Number(p.id)));
-  return jobs.filter((j) => ids.has(Number(j.product_id)))
-    .map((j) => String((j as { first_desc?: string | null }).first_desc || '').split(/[।?!\n]/)[0].trim()).filter(Boolean).slice(0, 8);
+  const [{ data: jobs }, { data: live }] = await Promise.all([
+    db.from(JOBS).select('product_id, first_desc:draft->>desc_text, title:draft->>meta_title').not('draft', 'is', null).neq('product_id', productId).order('updated_at', { ascending: false }).limit(200),
+    db.from('custom_products').select('id, cat, desc_text, meta_title').eq('is_hidden', false).neq('id', productId).order('updated_at', { ascending: false }).limit(600),
+  ]);
+  const catOf = new Map((live || []).map((p) => [Number(p.id), p.cat]));
+  const all = [
+    ...(jobs || []).map((j) => ({ cat: catOf.get(Number(j.product_id)) ?? null, desc: (j as { first_desc?: string | null }).first_desc, title: (j as { title?: string | null }).title })),
+    ...(live || []).map((p) => ({ cat: p.cat, desc: p.desc_text as string | null, title: p.meta_title as string | null })),
+  ];
+  return {
+    openings: Array.from(new Set(all.filter((x) => x.cat === cat).map((x) => String(x.desc || '').split(/[।?!\n]/)[0].trim()).filter(Boolean))).slice(0, 8),
+    titles: new Set(all.map((x) => String(x.title || '').trim().toLowerCase()).filter(Boolean)),
+  };
 }
 
 type PauseEntry = { until: string; kind: 'minute' | 'day' | 'error'; error?: string };
 type PauseMap = Record<string, PauseEntry>;
 const KEY_PAUSES = 'ai_key_pauses';
-let pauseMutex = Promise.resolve();
 
 const AUDITOR_PAUSES = 'ai_auditor_pauses';
 
@@ -147,16 +162,10 @@ async function loadKeyPauses(store = KEY_PAUSES): Promise<PauseMap> {
   return out;
 }
 
-async function markKeyPaused(id: string, kind: PauseEntry['kind'], waitMs: number, error?: string, store = KEY_PAUSES): Promise<PauseMap> {
-  let latest: PauseMap = {};
-  pauseMutex = pauseMutex.then(async () => {
-    const cur = await loadKeyPauses(store);
-    cur[id] = { until: new Date(Date.now() + waitMs).toISOString(), kind, ...(error ? { error: error.slice(0, 140) } : {}) };
-    await setUddoogSetting(store, cur);
-    latest = cur;
-  }).catch(() => {});
-  await pauseMutex;
-  return latest;
+/** DB-তেই এক ধাপে জোড়া লাগে, তাই একাধিক সার্ভার একে অন্যের বিরতি মুছে দেয় না */
+async function markKeyPaused(id: string, kind: PauseEntry['kind'], waitMs: number, error?: string, store = KEY_PAUSES): Promise<void> {
+  const entry = { until: new Date(Date.now() + waitMs).toISOString(), kind, ...(error ? { error: error.slice(0, 140) } : {}) };
+  await createServiceRoleClient().rpc('uddoog_set_pause', { p_store: store, p_id: id, p_entry: entry });
 }
 
 export async function getKeyStatuses(): Promise<AiKeyStatus[]> {
@@ -181,9 +190,9 @@ async function writeStep(
   models: string[],
   slotHint?: string,
 ): Promise<StepResult> {
-  const { product, supplier } = await loadSource(job.product_id);
-  // বাছাইয়ের সময় ছবি আনা হয় না; লেখার আগে এখানে আসে (না পারলে প্রকাশের সময় আবার চেষ্টা হয়)
+  // বাছাইয়ের সময় ছবি আনা হয় না; পড়ার আগে এখানে আসে (না পারলে প্রকাশের সময় আবার চেষ্টা হয়)
   await ensureProductImages(job.product_id).catch(() => false);
+  const { product, supplier } = await loadSource(job.product_id);
 
   const availableCats = await loadCategories();
   const validCatIds = availableCats.filter((c) => c.id !== 'all').map((c) => c.id);
@@ -211,11 +220,13 @@ async function writeStep(
   }
 
   let hits = job.research;
+  let searched = Boolean(hits);
   if (!hits) {
     hits = [];
     if (cfg.search) {
       try {
         hits = await tavilyResearch(String(product.name), preferredKeyIdx);
+        searched = true;
       } catch {
         hits = []; // সার্চ না হলেও সাপ্লায়ারের তথ্য দিয়ে লেখা চলবে
       }
@@ -224,11 +235,12 @@ async function writeStep(
 
   if (!models.length) throw new Error('helium বা hydrogen মডেল পাওয়া যায়নি। সেটিংসে মডেলের নাম লিখুন।');
 
-  const avoid = await otherOpenings(job.product_id, String(product.cat || ''));
+  const avoid = (await otherProducts(job.product_id, String(product.cat || ''))).openings;
   const user = [
     avoid.length ? `<AVOID_OPENINGS>\n${avoid.join('\n')}\n</AVOID_OPENINGS>` : '',
     slotHint ? `<STYLE_HINT>${slotHint}</STYLE_HINT>` : '',
     sourceBlock(supplier, hits),
+    productBlock(product),
     `<CATEGORIES>\n${catListPrompt}\n</CATEGORIES>`,
     `<OWNER_NOTES>\n${cfg.rules}\n</OWNER_NOTES>`,
     job.feedback && job.draft ? `আগের খসড়ার শুধু নিচের সমস্যাগুলো ঠিক করো। JSON-এ কেবল যে অংশ বদলেছ সেই key দাও, বাকিগুলো বাদ দাও:\n${job.feedback}\n<PREVIOUS>${JSON.stringify(job.draft)}</PREVIOUS>` : '',
@@ -294,31 +306,27 @@ async function writeStep(
     throw new Error(lastError || 'লেখা শেষ হয়নি');
   }
 
-  const draft = normalizeDraft(raw, String(product.warranty || ''), validCatIds);
   // শুধরানোর সময় কেবল যে অংশে ভুল ধরা হয়েছে সেটাই বদলায়, বাকিটা আগের খসড়া থেকেই থাকে
-  if (job.feedback && job.draft) {
-    const flagged = new Set(Array.from(job.feedback.matchAll(/^\[([a-z_]+)\]/gim), (m) => m[1]));
-    for (const [rawKey, key] of Object.entries(RAW_KEYS)) {
-      if (!(rawKey in raw) || (flagged.size && !flagged.has(key) && !flagged.has(rawKey))) Object.assign(draft, { [key]: job.draft[key] });
-    }
-  }
+  const draft = job.feedback && job.draft
+    ? mergeRevisedDraft(job.draft, raw, String(product.warranty || ''), validCatIds, flaggedKeys(job.feedback))
+    : normalizeDraft(raw, String(product.warranty || ''), validCatIds);
   const market = Number(raw.marketPrice) || job.draft?.old || 0;
   draft.old = oldPrice(Number(product.price) || 0, market, job.product_id);
   if (NO_POWER.test(String(product.name))) draft.power_info = '';
   if (!draft.desc_text) throw new Error('মডেল বিবরণ দেয়নি');
   const writerTag = usedKeyLabel ? `${used} (${usedKeyLabel})` : used;
-  const patch = { draft, research: hits, writer_model: writerTag, attempts: 0, error: null, base_hash: contentHash(product) };
+  const patch = { draft, research: searched ? hits : null, writer_model: writerTag, attempts: 0, error: null, base_hash: contentHash(product) };
   if (cfg.audit) {
     await save(job.product_id, { status: 'written', ...patch });
   } else {
-    const notes = checkDraft(draft, `${supplier}\n${hits.map((h) => h.content).join('\n')}`);
+    const notes = checkDraft(draft, `${supplier}\n${hits.map((h) => h.content).join('\n')}`, { price: Number(product.price), imgCount: imageUrls(product).length });
     await finish({ ...job, draft }, notes, patch);
   }
   return { state: 'worked', message: `লেখা হয়েছে (${usedKeyLabel}): ${product.name}` };
 }
 
 /** অডিটর পুল থেকে পালা করে একজনকে দিয়ে অডিট; সীমা শেষ বা সমস্যা হলে পরের জন */
-async function runAudit(productId: number, system: string, user: string, deadline: number): Promise<{ result: Record<string, unknown>; tag: string }> {
+async function runAudit(productId: number, system: string, userFor: (a: AuditorEntry) => string, deadline: number): Promise<{ result: Record<string, unknown>; tag: string }> {
   const auditors = getAuditors();
   if (!auditors.length) throw new ProviderError('কোনো অডিটর চাবি সেট করা নেই (GROQ_API_KEY বা CF_AI_*)');
   const start = productId % auditors.length;
@@ -332,7 +340,7 @@ async function runAudit(productId: number, system: string, user: string, deadlin
     if (left < 8000) break;
     tried++;
     try {
-      const result = await auditorJson(a, system, user, Math.min(left, 90_000));
+      const result = await auditorJson(a, system, userFor(a), Math.min(left, 90_000));
       return { result, tag: `${a.model} (${a.label})` };
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -361,14 +369,16 @@ async function auditStep(job: Job, deadline: number): Promise<StepResult> {
   const { product, supplier } = await loadSource(job.product_id);
   const hits = job.research || [];
   const draft = job.draft as ProductContent;
-  const notes = checkDraft(draft, `${supplier}\n${hits.map((h) => h.content).join('\n')}`);
-  if (opening(draft.desc_text) && (await otherOpenings(job.product_id, String(product.cat || ''))).some((o) => opening(o) === opening(draft.desc_text))) {
-    notes.push({ level: 'yellow', text: 'হিরোর শুরুটা অন্য একটা প্রোডাক্টের মতো' });
+  const notes = checkDraft(draft, `${supplier}\n${hits.map((h) => h.content).join('\n')}`, { price: Number(product.price), imgCount: imageUrls(product).length });
+  const others = await otherProducts(job.product_id, String(product.cat || ''));
+  if (opening(draft.desc_text) && others.openings.some((o) => opening(o) === opening(draft.desc_text))) {
+    notes.push({ level: 'yellow', text: '[desc_text] হিরোর শুরুটা অন্য একটা প্রোডাক্টের মতো', fix: true });
   }
+  if (others.titles.has(draft.meta_title.trim().toLowerCase())) notes.push({ level: 'yellow', text: '[meta_title] একই Meta title অন্য প্রোডাক্টে আছে', fix: true });
   let auditor: string | null = null;
   try {
-    const user = `${auditSourceBlock(supplier, hits)}\n<DRAFT>${JSON.stringify({ ...draft, specs: Object.fromEntries(Object.entries(draft.specs).filter(([k]) => k !== 'Warranty')) })}</DRAFT>`;
-    const { result: r, tag } = await runAudit(job.product_id, AUDITOR_SYSTEM, user, deadline);
+    const userFor = (a: AuditorEntry) => `${auditSourceBlock(supplier, hits, a.id.startsWith('groq') ? SMALL : LARGE)}\n${productBlock(product)}\n<DRAFT>${JSON.stringify({ ...draft, specs: Object.fromEntries(Object.entries(draft.specs).filter(([k]) => k !== 'Warranty')) })}</DRAFT>`;
+    const { result: r, tag } = await runAudit(job.product_id, AUDITOR_SYSTEM, userFor, deadline);
     auditor = tag;
     const items = (v: unknown) => (Array.isArray(v) ? v.map((x) => {
       if (!x || typeof x !== 'object') return String(x ?? '').slice(0, 240);
@@ -379,7 +389,7 @@ async function auditStep(job: Job, deadline: number): Promise<StepResult> {
     items(r.unsupported).forEach((t) => notes.push({ level: 'red', text: `${t} (সোর্সে নেই)` }));
     // ওয়েব আর সাপ্লায়ারের অমিল শুধু আপনাকে জানানো হয়; লেখায় সাপ্লায়ারেরটাই থাকে, নতুন করে লেখা হয় না
     items(r.conflicts).forEach((t) => notes.push({ level: 'yellow', text: `দুই রকম তথ্য: ${t}` }));
-    items(r.language).forEach((t) => notes.push({ level: 'yellow', text: t }));
+    items(r.language).forEach((t) => notes.push({ level: 'yellow', text: t, fix: true }));
   } catch (e) {
     if (job.attempts < 1) throw e;
     auditor = null;

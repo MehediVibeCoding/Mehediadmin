@@ -3,6 +3,8 @@
 //   GEMINI_API_KEY (+ _2.._6) · TAVILY_API_KEY (+ _2.._6) · GROQ_API_KEY (+ _2.._6)
 //   CEREBRAS_API_KEY (+ _2.._6, ঐচ্ছিক) · CF_AI_ACCOUNT_ID + CF_AI_API_TOKEN (ঐচ্ছিক)
 //   ঐচ্ছিক মডেল বদল: GROQ_AUDIT_MODEL, CEREBRAS_AUDIT_MODEL
+import { createServiceRoleClient } from '@/lib/supabase/server';
+import { getUddoogSetting } from '@/lib/uddoogSync';
 import type { SearchHit } from './types';
 
 export const AUDITOR_MODEL = '@cf/openai/gpt-oss-120b';
@@ -44,14 +46,28 @@ async function call(url: string, init: RequestInit, timeoutMs: number, who: stri
 
 /** মডেলের উত্তর থেকে প্রথম JSON অবজেক্ট বের করা */
 export function parseJson(text: string): Record<string, unknown> {
-  const a = text.indexOf('{');
-  const b = text.lastIndexOf('}');
-  if (a < 0 || b <= a) throw new ProviderError('উত্তরে JSON নেই');
-  try {
-    return JSON.parse(text.slice(a, b + 1)) as Record<string, unknown>;
-  } catch {
-    throw new ProviderError('উত্তরের JSON ভাঙা');
+  const s = text.replace(/```(?:json)?/gi, '');
+  const a = s.indexOf('{');
+  if (a < 0) throw new ProviderError('উত্তরে JSON নেই');
+  // প্রথম পূর্ণ অবজেক্টটা খোঁজা, যাতে পেছনের ব্যাখ্যায় থাকা {} JSON ভাঙতে না পারে
+  let depth = 0;
+  let inString = false;
+  for (let i = a; i < s.length; i++) {
+    const c = s[i];
+    if (inString) {
+      if (c === '\\') i++;
+      else if (c === '"') inString = false;
+    } else if (c === '"') inString = true;
+    else if (c === '{') depth++;
+    else if (c === '}' && --depth === 0) {
+      try {
+        return JSON.parse(s.slice(a, i + 1)) as Record<string, unknown>;
+      } catch {
+        break;
+      }
+    }
   }
+  throw new ProviderError('উত্তরের JSON ভাঙা');
 }
 
 export interface GeminiKeyEntry { id: string; label: string; key: string }
@@ -126,7 +142,7 @@ export async function geminiJson(
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: system }] },
         contents: [{ role: 'user', parts }],
-        generationConfig: { responseMimeType: 'application/json' },
+        generationConfig: { responseMimeType: 'application/json', temperature: 0.35 },
       }),
     },
     timeoutMs,
@@ -157,16 +173,18 @@ export function getTavilyKeys(): TavilyKeyEntry[] {
 }
 
 /** সীমা শেষ বা চাবি নষ্ট হলে সেই চাবি কিছুক্ষণ বাদ (সার্ভার চালু থাকা পর্যন্ত মনে রাখে) */
-const tavilyCooldown = new Map<string, number>();
+// বিরতি DB-তে থাকে, যাতে নতুন সার্ভার চালু হলেও মনে থাকে
+const TAVILY_PAUSES = 'ai_tavily_pauses';
 
 /** strict = true হলে শুধু preferred নম্বরের চাবি চেষ্টা হয় (সংযোগ পরীক্ষার জন্য) */
 export async function tavilySearch(query: string, preferred = 0, strict = false): Promise<SearchHit[]> {
   const keys = getTavilyKeys();
   if (!keys.length) throw new ProviderError('TAVILY_API_KEY সেট করা নেই');
   let last: ProviderError | null = null;
+  const pauses = await getUddoogSetting<Record<string, { until?: string }>>(TAVILY_PAUSES, {});
   for (let i = 0; i < (strict ? 1 : keys.length); i++) {
     const k = keys[(preferred + i) % keys.length];
-    if (!strict && (tavilyCooldown.get(k.id) || 0) > Date.now()) continue;
+    if (!strict && Date.parse(pauses[k.id]?.until || '') > Date.now()) continue;
     try {
       const j = await call(
         'https://api.tavily.com/search',
@@ -187,7 +205,7 @@ export async function tavilySearch(query: string, preferred = 0, strict = false)
       if (!(e instanceof ProviderError)) throw e;
       last = e;
       if (e.status && [401, 403, 429, 432, 433].includes(e.status)) {
-        tavilyCooldown.set(k.id, Date.now() + (e.status === 429 ? 60_000 : 30 * 60_000));
+        await createServiceRoleClient().rpc('uddoog_set_pause', { p_store: TAVILY_PAUSES, p_id: k.id, p_entry: { until: new Date(Date.now() + (e.status === 429 ? 60_000 : 30 * 60_000)).toISOString() } });
       }
     }
   }
@@ -195,7 +213,10 @@ export async function tavilySearch(query: string, preferred = 0, strict = false)
 }
 
 /** একই প্রোডাক্ট ৪টা আলাদা অ্যাঙ্গেল থেকে খোঁজা: তথ্য, বাংলাদেশের দাম, রিভিউ/সমস্যা, বক্সে কী থাকে */
-export const SEARCH_ANGLES = (name: string) => [
+const searchName = (name: string) =>
+  name.replace(/\bOriginal\b/gi, '').replace(/\s+-\s+[A-Za-z ]+$/, '').replace(/^([^(]*)\)+/, '$1').replace(/\s+,/g, ',').replace(/\s{2,}/g, ' ').trim();
+
+export const SEARCH_ANGLES = (raw: string, name = searchName(raw)) => [
   `${name} specifications features`,
   `${name} price in Bangladesh`,
   `${name} review problems complaints`,
@@ -269,7 +290,8 @@ async function openaiJson(a: AuditorEntry, system: string, user: string, timeout
       body: JSON.stringify({
         model: a.model,
         messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
-        temperature: 0.2,
+        temperature: 0,
+        response_format: { type: 'json_object' },
         ...(a.extra || {}),
       }),
     },

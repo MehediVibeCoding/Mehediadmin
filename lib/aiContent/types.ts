@@ -27,11 +27,12 @@ export interface ProductContent {
   brand: string;
   badge: string;
   old: number;
+  img_alts?: string[];
 }
 
 export interface SearchHit { title: string; url: string; content: string }
 export type Flag = 'green' | 'yellow' | 'red';
-export interface Note { level: 'red' | 'yellow'; text: string }
+export interface Note { level: 'red' | 'yellow'; text: string; fix?: boolean }
 export interface AiPause { until: string; kind: 'minute' | 'day' }
 export interface AiKeyStatus { id: string; label: string; state: 'ok' | 'minute' | 'day' | 'error'; until?: string; error?: string }
 export type StepState = 'worked' | 'idle' | 'paused' | 'error';

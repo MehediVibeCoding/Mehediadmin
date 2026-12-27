@@ -46,6 +46,7 @@ const toForm = (d: ProductContent): Form => ({
   brand: d.brand || '',
   badge: d.badge || '',
   old: d.old ? String(d.old) : '',
+  img_alts: (d.img_alts || []).join('\n'),
   features: d.features.join('\n'),
   specs: Object.entries(d.specs).map(([k, v]) => `${k}: ${v}`).join('\n'),
   info_boxes: d.info_boxes.map((b) => `${b.title}\n${b.body}`).join('\n\n'),
@@ -57,6 +58,7 @@ const fromForm = (f: Form): ProductContent => ({
   ...f,
   cats: f.cats.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean),
   old: Number(f.old.replace(/[^0-9]/g, '')) || 0,
+  img_alts: lines(f.img_alts),
   features: lines(f.features),
   specs: Object.fromEntries(lines(f.specs).filter((l) => l.includes(':')).map((l) => [l.slice(0, l.indexOf(':')).trim(), l.slice(l.indexOf(':') + 1).trim()])),
   info_boxes: blocks(f.info_boxes).map((b) => ({ title: b[0], body: b.slice(1).join('\n') })),
@@ -64,18 +66,37 @@ const fromForm = (f: Form): ProductContent => ({
 });
 
 const FIELDS: [keyof ProductContent, string, number][] = [
+  ['name', 'ইংরেজি নাম', 2], ['cats', 'ক্যাটাগরি (কমা দিয়ে, প্রথমটা প্রধান)', 1], ['color_name', 'রং', 1], ['color_swatch', 'রঙের কোড (#RRGGBB)', 1],
+  ['img_alts', 'ছবির alt (প্রতি লাইনে একটা, ছবির ক্রমে)', 4],
   ['name_bn', 'বাংলা নাম', 1], ['brand', 'ব্র্যান্ড', 1], ['old', 'পুরনো (কাটা) দাম', 1], ['desc_text', 'হিরো বিবরণ', 9], ['features', 'ফিচার (প্রতি লাইনে একটা)', 8], ['specs', 'স্পেসিফিকেশন (Key: Value)', 7],
   ['quick_specs_text', 'এক নজরে', 2], ['packaging_content', 'প্যাকেজিং', 4], ['power_info', 'পাওয়ার / কানেকশন', 3],
   ['info_boxes', 'অতিরিক্ত তথ্য (প্রথম লাইন শিরোনাম, ফাঁকা লাইনে আলাদা)', 8], ['faqs', 'FAQ (প্রশ্ন, পরের লাইনে উত্তর)', 8],
   ['meta_title', 'Meta Title', 2], ['meta_description', 'Meta Description', 3], ['og_description', 'OG Description', 2],
 ];
 
-function Preview({ d, price }: { d: ProductContent; price: number }) {
+function Preview({ d, price, images, warranty }: { d: ProductContent; price: number; images: string[]; warranty: string }) {
   const H = ({ t }: { t: string }) => <div className="mb-1.5 mt-4 font-body text-[14px] font-black text-brand-light">{t}</div>;
   const P = 'whitespace-pre-line font-body text-[14px] leading-[1.8] text-ink/85';
   return (
     <div>
       <div className="font-body text-[15px] font-black text-ink">{d.name_bn}</div>
+      {d.name && <div className="font-body text-[13px] font-semibold text-ink/75">{d.name}</div>}
+      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 font-body text-[12.5px] font-semibold text-muted">
+        <span>ক্যাটাগরি: {d.cats?.join(', ') || 'নেই'}</span>
+        <span className="flex items-center gap-1.5">রং: {d.color_swatch && <i className="inline-block h-3.5 w-3.5 rounded-full border border-border-base" style={{ background: d.color_swatch }} />}{d.color_name || 'নেই'}</span>
+        <span>ওয়ারেন্টি: {warranty || 'নেই'}</span>
+      </div>
+      {images.length > 0 && (
+        <div className="mt-2 flex gap-2 overflow-x-auto">
+          {images.map((src, i) => (
+            <figure key={src} className="w-24 shrink-0">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={src} alt={d.img_alts?.[i] || ''} className="h-24 w-24 rounded-xl border border-border-base object-cover" />
+              <figcaption className="mt-1 font-body text-[10.5px] leading-snug text-muted">{d.img_alts?.[i] || 'alt নেই'}</figcaption>
+            </figure>
+          ))}
+        </div>
+      )}
       <div className="mt-1.5 flex flex-wrap items-center gap-2 font-body text-[13px]">
         <b className="text-[16px] font-black text-ink">{taka(price)}</b>
         {d.old > price && <s className="font-semibold text-muted">{taka(d.old)}</s>}
@@ -220,14 +241,14 @@ function ReviewModal({
                     </SelectBox>
                   </div>
                 </div>
-              ) : d ? <div className="mt-2"><Preview d={d} price={row.price} /></div> : null}
+              ) : d ? <div className="mt-2"><Preview d={d} price={row.price} images={detail.images} warranty={detail.warranty} /></div> : null}
 
               {detail.sources.length > 0 && !form && (
                 <div className="mt-4 font-body text-[12px] text-muted">
                   তথ্যসূত্র: {detail.sources.map((u, i) => <a key={u} href={u} target="_blank" rel="noopener noreferrer" className="mr-2 font-bold text-brand-light underline">{i + 1}</a>)}
                 </div>
               )}
-              {detail.writer && <div className="mt-2 font-body text-[11px] text-muted">লিখেছে {detail.writer}{detail.auditor ? ' · অডিট GPT-OSS' : ''}</div>}
+              {detail.writer && <div className="mt-2 font-body text-[11px] text-muted">লিখেছে {detail.writer}{detail.auditor ? ` · অডিট ${detail.auditor}` : ''}</div>}
 
               {/* 💬 AI চ্যাট / রিভিশন নির্দেশনা বক্স */}
               {d && !form && (
@@ -256,7 +277,12 @@ function ReviewModal({
           <div className="flex flex-wrap gap-2">
             {form ? (
               <>
-                <button type="button" disabled={busy} className={`${PRIMARY} flex-1`} onClick={() => act(() => saveAiDraft(row.productId, fromForm(form)))}>খসড়া সেভ</button>
+                <button type="button" disabled={busy} className={`${PRIMARY} flex-1`} onClick={() => {
+                  // ":" ছাড়া স্পেক লাইন চুপচাপ হারাতে দেওয়া হয় না
+                  const bad = lines(form.specs).filter((l) => !l.includes(':'));
+                  if (bad.length) { showToast(`স্পেকের এই লাইনে ":" নেই: ${bad[0].slice(0, 40)}`); return; }
+                  void act(() => saveAiDraft(row.productId, fromForm(form)));
+                }}>খসড়া সেভ</button>
                 <button type="button" className={GHOST} onClick={() => setForm(null)}>বাতিল</button>
               </>
             ) : (
@@ -385,6 +411,7 @@ export default function UddoogAiTab({ onChanged }: { onChanged: () => void }) {
               <span className="mb-1 block font-body text-[13px] font-extrabold text-ink">নিয়মের খাতা</span>
               <textarea rows={7} className={FIELD} defaultValue={config.rules} onBlur={(e) => e.target.value !== config.rules && setCfg({ rules: e.target.value })} />
               <span className="font-body text-[11.5px] text-muted">প্রতিটা লেখার সাথে AI এটা পড়ে। ঘরের বাইরে চাপলে সেভ হয়।</span>
+              <button type="button" className={`${PRIMARY} mt-2`}>নিয়ম সেভ করুন</button>
             </label>
             {([['model1', 'প্রথম মডেল', 'ফাঁকা = Helium'], ['model2', 'দ্বিতীয় মডেল', 'ফাঁকা = Hydrogen']] as const).map(([k, l, ph]) => (
               <label key={k} className="block">
