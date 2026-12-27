@@ -57,7 +57,7 @@ async function save(id: number, patch: Record<string, unknown>) {
 async function loadSource(productId: number) {
   const db = createServiceRoleClient();
   const [{ data: product }, { data: link }] = await Promise.all([
-    db.from('custom_products').select(`id, name, cat, cats, imgs, color_name, color_swatch, warranty, price, ${CONTENT_COLUMNS}`).eq('id', productId).maybeSingle(),
+    db.from('custom_products').select(`id, name, cat, cats, imgs, img_alts, color_name, color_swatch, warranty, price, ${CONTENT_COLUMNS}`).eq('id', productId).maybeSingle(),
     db.from('uddoog_product_links').select('uddoog_product_id').eq('local_product_id', productId).maybeSingle(),
   ]);
   if (!product || !link) throw new Error('প্রোডাক্ট বা Uddoog লিংক পাওয়া যায়নি');
@@ -177,9 +177,9 @@ export async function getKeyStatuses(): Promise<AiKeyStatus[]> {
 }
 
 const SLOT_HINTS = [
-  'এই প্রোডাক্টের হিরোর প্রথম বাক্য শুরু করো এর আসল ব্যবহার বা মূল সংখ্যা দিয়ে।',
-  'এই প্রোডাক্টের হিরোর প্রথম বাক্য শুরু করো এর ডিজাইন বা দৈনন্দিন সুবিধার মুহূর্ত দিয়ে।',
-  'এই প্রোডাক্টের হিরোর প্রথম বাক্য শুরু করো ক্রেতার একটা সাধারণ প্রয়োজন বা পার্থক্য দিয়ে।',
+  'এই প্রোডাক্টের হিরোর প্রথম বাক্য শুরু করো এর আসল ব্যবহার বা মূল সংখ্যা দিয়ে।',
+  'এই প্রোডাক্টের হিরোর প্রথম বাক্য শুরু করো এর ডিজাইন বা দৈনন্দিন সুবিধার মুহূর্ত দিয়ে।',
+  'এই প্রোডাক্টের হিরোর প্রথম বাক্য শুরু করো ক্রেতার একটা সাধারণ প্রয়োজন বা পার্থক্য দিয়ে।',
 ];
 
 async function writeStep(
@@ -408,7 +408,7 @@ function giveUpPatch(job: Job, reason: string): Record<string, unknown> {
 async function claimJobs(db: ReturnType<typeof createServiceRoleClient>, limit: number): Promise<{ jobs: Job[]; error?: string }> {
   const { data, error } = await db.rpc('claim_uddoog_ai_jobs', { p_limit: limit });
   if (!error) return { jobs: (data as Job[] | null) || [] };
-  // claim_uddoog_ai_jobs SQL এখনো না চালানো হলে পুরনো একক RPC দিয়ে ফলব্যাক
+  // claim_uddoog_ai_jobs SQL এখনো না চালানো হলে পুরনো একক RPC দিয়ে ফলব্যাক
   const jobs: Job[] = [];
   const seen = new Set<number>();
   for (let i = 0; i < limit; i++) {
@@ -429,7 +429,7 @@ async function resolveModels(keys: GeminiKeyEntry[], cfg: AiConfig): Promise<str
       const picked = pickModels(list, cfg.model1, cfg.model2);
       if (picked.length) return picked;
     } catch {
-      // পরের Key দিয়ে মডেল তালিকা নেওয়া হবে
+      // পরের Key দিয়ে মডেল তালিকা নেওয়া হবে
     }
   }
   return [];
@@ -442,7 +442,7 @@ export async function processBatchSteps(maxConcurrent = 3): Promise<StepResult> 
 
   const [pauses, cfg] = await Promise.all([loadKeyPauses(), getAiConfig()]);
   const freeKeys = allKeys.filter((k) => !pauses[k.id]);
-  // কোনো Key ফ্রি হয়ে থাকলে পুরনো গ্লোবাল পজ পরিষ্কার রাখা
+  // কোনো Key ফ্রি হয়ে থাকলে পুরনো গ্লোবাল পজ পরিষ্কার রাখা
   if (freeKeys.length) {
     const prevGlobal = await getUddoogSetting<string | null>('ai_pause_until', null);
     if (prevGlobal && Date.parse(prevGlobal) > Date.now()) await setUddoogSetting('ai_pause_until', null);
@@ -460,7 +460,7 @@ export async function processBatchSteps(maxConcurrent = 3): Promise<StepResult> 
     return { state: 'idle', message: count ? 'বাকিগুলো একটু পরে আবার চেষ্টা হবে।' : 'লাইনে আর কিছু নেই।' };
   }
 
-  // ফ্রি Gemini Key যতগুলো আছে তার বেশি queued কাজ এখনই চালানো যাবে না — বাড়তিগুলোর লক ছেড়ে দিই
+  // ফ্রি Gemini Key যতগুলো আছে তার বেশি queued কাজ এখনই চালানো যাবে না — বাড়তিগুলোর লক ছেড়ে দিই
   const runnable: { job: Job; keyIdx: number; slot: number }[] = [];
   const releaseIds: number[] = [];
   let qCursor = 0;
