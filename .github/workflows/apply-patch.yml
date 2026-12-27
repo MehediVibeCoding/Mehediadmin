@@ -1,29 +1,95 @@
 name: apply-patch
+
+# ব্যবহার: patch/যেকোনো-নাম ব্রাঞ্চে রিপোর রুটে .patch ফাইল আপলোড করুন।
+# বসানো → বিল্ড পরীক্ষা → main-এ মার্জ → ব্রাঞ্চ মোছা, সব নিজে থেকে।
 on:
   push:
     branches: ['patch/**']
+    paths: ['*.patch']
+
 permissions:
   contents: write
-  pull-requests: write
+
+concurrency:
+  group: apply-patch-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   apply:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Apply patch on top of main
-        env:
-          GH_TOKEN: ${{ github.token }}
+          persist-credentials: false
+
+      - name: প্যাচ বসানো
+        id: patch
         run: |
-          set -e
-          PATCH=$(ls *.patch 2>/dev/null | head -n1 || true)
-          if [ -z "$PATCH" ]; then echo "no patch file"; exit 0; fi
-          cp "$PATCH" /tmp/change.patch
-          TARGET="feat/${GITHUB_REF_NAME#patch/}"
+          set -euo pipefail
           git config user.name "MehediVibeCoding"
           git config user.email "MehediVibeCoding@users.noreply.github.com"
-          git checkout -B "$TARGET" origin/main
-          git am --3way /tmp/change.patch
-          git push --force origin "$TARGET"
-          gh pr create --base main --head "$TARGET" --fill || echo "PR not opened, use Compare and pull request"
+
+          mapfile -d '' -t FILES < <(git diff -z --name-only --diff-filter=AM origin/main HEAD -- ':(glob)*.patch')
+          if [ ${#FILES[@]} -eq 0 ]; then
+            echo "::error::রিপোর রুটে নতুন কোনো .patch ফাইল পাওয়া যায়নি"
+            exit 1
+          fi
+          mkdir -p /tmp/patches
+          for f in "${FILES[@]}"; do cp -- "$f" /tmp/patches/; done
+
+          git checkout -q -B work origin/main
+          for p in /tmp/patches/*.patch; do
+            name=$(basename "$p" .patch)
+            if git apply --reverse --check "$p" 2>/dev/null; then
+              echo "::notice::$name আগেই main-এ বসানো আছে"
+              continue
+            fi
+            if head -n1 "$p" | grep -q '^From '; then
+              git am --3way "$p"
+            else
+              git apply --3way --index --whitespace=nowarn "$p"
+              git diff --cached --quiet || git commit -q -m "patch: $name"
+            fi
+          done
+
+          if ! git diff --quiet origin/main HEAD -- .github/workflows; then
+            echo "::error::প্যাচে .github/workflows-এর বদল আছে, ওটা হাতে বসাতে হবে"
+            exit 1
+          fi
+          if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-node@v4
+        if: steps.patch.outputs.changed == 'true'
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: বিল্ড পরীক্ষা
+        if: steps.patch.outputs.changed == 'true'
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: https://example.supabase.co
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: dummy
+          NEXT_TELEMETRY_DISABLED: 1
+        run: |
+          npm ci
+          npm run build
+
+      - name: main-এ মার্জ ও প্যাচ ব্রাঞ্চ মোছা
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANGED: ${{ steps.patch.outputs.changed }}
+        run: |
+          set -euo pipefail
+          URL="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if [ "$CHANGED" = "true" ]; then
+            if ! git push "$URL" HEAD:refs/heads/main; then
+              echo "::error::main-এ পাঠানো যায়নি। Re-run all jobs চাপুন"
+              exit 1
+            fi
+          fi
+          # রান চলার মাঝে ব্রাঞ্চে নতুন কিছু উঠলে মুছবে না
+          git push --force-with-lease="${GITHUB_REF}:${GITHUB_SHA}" "$URL" ":${GITHUB_REF}"
