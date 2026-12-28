@@ -385,10 +385,14 @@ async function auditStep(job: Job, deadline: number): Promise<StepResult> {
       const o = x as { field?: string; issue?: string };
       return o.issue ? `${o.field ? `[${o.field}] ` : ''}${o.issue}`.slice(0, 240) : '';
     }).filter(Boolean).slice(0, 5) : []);
-    items(r.contradictions).forEach((t) => notes.push({ level: 'red', text: `${t} (সাপ্লায়ারের সাথে অমিল)` }));
-    items(r.unsupported).forEach((t) => notes.push({ level: 'red', text: `${t} (সোর্সে নেই)` }));
+    // দাম ও ওয়ারেন্টি দোকানের মালিক ঠিক করেন, সোর্সের সাথে মিলিয়ে সতর্কতা দেওয়া হয় না
+    // (বিবরণে ভুল দাম লেখা থাকলে checkDraft আলাদাভাবে ধরে)
+    const ownerField = (t: string) => /^\[(price|old|warranty|specs\.warranty)\b/i.test(t);
+    const ownerTopic = (t: string) => ownerField(t) || /রেন্টি|রান্টি|warranty|দাম|মূল্য|price/i.test(t);
+    items(r.contradictions).filter((t) => !ownerField(t)).forEach((t) => notes.push({ level: 'red', text: `${t} (সাপ্লায়ারের সাথে অমিল)` }));
+    items(r.unsupported).filter((t) => !ownerField(t)).forEach((t) => notes.push({ level: 'red', text: `${t} (সোর্সে নেই)` }));
     // ওয়েব আর সাপ্লায়ারের অমিল শুধু আপনাকে জানানো হয়; লেখায় সাপ্লায়ারেরটাই থাকে, নতুন করে লেখা হয় না
-    items(r.conflicts).forEach((t) => notes.push({ level: 'yellow', text: `দুই রকম তথ্য: ${t}` }));
+    items(r.conflicts).filter((t) => !ownerTopic(t)).forEach((t) => notes.push({ level: 'yellow', text: `দুই রকম তথ্য: ${t}` }));
     items(r.language).forEach((t) => notes.push({ level: 'yellow', text: t, fix: true }));
   } catch (e) {
     if (job.attempts < 1) throw e;
