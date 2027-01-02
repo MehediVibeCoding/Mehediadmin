@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { applyProposal, listReports, setReportStatus } from '@/app/actions/staff';
+import { applyProposal, listReports, revertProposal, setReportStatus } from '@/app/actions/staff';
 import { useToast } from '@/components/admin/Toast';
 import { BTN, BTN_LIGHT, Chips, Empty, ErrorNote, Loading, PANEL, Pill } from '@/components/uddoog/ui';
 import type { AuditProposal, ReportRow } from '@/lib/staff/types';
@@ -37,6 +37,16 @@ export default function ReportsTab() {
       setBusy('');
     }
   };
+  const revert = async (id: string, i: number) => {
+    setBusy(id + 'u' + i);
+    try {
+      const r = await revertProposal(id, i);
+      showToast(r.message);
+      if (r.ok) load();
+    } finally {
+      setBusy('');
+    }
+  };
 
   return (
     <div className="space-y-3">
@@ -62,8 +72,11 @@ export default function ReportsTab() {
                     {p.current && <p className="mt-1 font-body text-[12px] text-muted line-through">{p.current.slice(0, 300)}</p>}
                     <p className="mt-1 font-body text-[13px] font-semibold text-ink">{p.proposed}</p>
                     <p className="mt-1 font-body text-[11.5px] font-medium text-muted">{p.why}</p>
+                    {p.auditorNote && <p className="mt-1 font-body text-[11.5px] font-bold text-[#92400E]">{p.auditorNote}</p>}
                     {p.applicable ? (
                       <button type="button" className={`${BTN} mt-2`} disabled={!!busy} onClick={() => apply(r.id, i)}>{busy === r.id + i ? '…' : 'এটা বসান'}</button>
+                    ) : p.appliedAt && p.backup !== undefined ? (
+                      <button type="button" className={`${BTN_LIGHT} mt-2`} disabled={!!busy} onClick={() => revert(r.id, i)}>{busy === r.id + 'u' + i ? '…' : 'আগের লেখায় ফিরুন'}</button>
                     ) : (
                       <p className="mt-1.5 font-body text-[11.5px] font-extrabold text-muted">বসানো হয়েছে বা নিজে এডিট করতে হবে</p>
                     )}

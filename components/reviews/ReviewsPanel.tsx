@@ -6,6 +6,7 @@ import { approveReview, rejectReview, deleteProductReview } from '@/app/actions/
 import { useToast } from '@/components/admin/Toast';
 import Pagination, { PAGE_SIZE } from '@/components/common/Pagination';
 import ConfirmDialog from '@/components/common/ConfirmDialog';
+import AiDraftButton from './AiDraftButton';
 
 interface Props {
   reviews: ProductReview[];
@@ -305,6 +306,8 @@ function ReviewCardItem({
           <span className="font-black">বাতিলের কারণ:</span> {r.rejection_reason}
         </div>
       )}
+
+      {r.review_text && <AiDraftButton kind="review" id={r.id} />}
 
       {/* ফুটার: তারিখ ও অ্যাকশন বাটন সারি */}
       <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-border-base/60 pt-3">

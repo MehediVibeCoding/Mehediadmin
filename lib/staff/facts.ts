@@ -1,5 +1,6 @@
 // প্রোডাক্টের সত্য তথ্য: দাম, স্টক, ছবি সব ডাটাবেজ থেকে আসে, AI বানায় না।
 import { createServiceRoleClient } from '@/lib/supabase/server';
+import { fetchAllRows } from '@/lib/fetchAllRows';
 
 export interface ProductFacts {
   id: number;
@@ -61,9 +62,9 @@ export function toFacts(r: Row, profit: Map<number, number>): ProductFacts {
 }
 
 async function profitMap(): Promise<Map<number, number>> {
-  const { data } = await createServiceRoleClient().from('product_costs').select('product_id, unit_profit').limit(5000);
+  const rows = await fetchAllRows<{ product_id: number; unit_profit: number }>(createServiceRoleClient(), 'product_costs', 'product_id, unit_profit', 'product_id', true);
   const m = new Map<number, number>();
-  for (const r of data || []) m.set(Number(r.product_id), Number(r.unit_profit));
+  for (const r of rows) m.set(Number(r.product_id), Number(r.unit_profit));
   return m;
 }
 
@@ -76,20 +77,19 @@ export async function getProductFacts(id: number): Promise<ProductFacts | null> 
 /** লাইভ ও স্টকে আছে এমন প্রোডাক্ট থেকে বেছে নেয়: লাভ বেশি, কম প্রচারিত, স্টকে আছে এমনটা আগে */
 export async function pickProduct(opts: { category?: string; avoidIds?: number[] } = {}): Promise<ProductFacts | null> {
   const db = createServiceRoleClient();
-  let q = db.from('custom_products').select(COLUMNS).eq('is_hidden', false).gt('stock', 0).gt('price', 0).limit(600);
-  if (opts.category) q = q.eq('cat', opts.category);
-  const [{ data }, profit, recent] = await Promise.all([
-    q,
+  const [allProds, profit, recent] = await Promise.all([
+    fetchAllRows<Row>(db, 'custom_products', `${COLUMNS}, is_hidden`, 'id', true),
     profitMap(),
     db.from('ai_staff_posts').select('product_id').not('product_id', 'is', null).gte('created_at', new Date(Date.now() - 14 * 86_400_000).toISOString()).limit(500),
   ]);
+  const data = allProds.filter((r) => r.is_hidden !== true && Number(r.stock) > 0 && Number(r.price) > 0 && (!opts.category || r.cat === opts.category));
   const used = new Map<number, number>();
   for (const r of recent.data || []) used.set(Number(r.product_id), (used.get(Number(r.product_id)) || 0) + 1);
   const avoid = new Set(opts.avoidIds || []);
   let best: { row: Row; score: number } | null = null;
-  for (const r of (data || []) as Row[]) {
+  for (const r of data) {
     const id = Number(r.id);
-    const imgs = Array.isArray(r.imgs) ? (r.imgs as unknown[]).filter((u) => typeof u === 'string') : [];
+    const imgs = Array.isArray(r.imgs) ? (r.imgs as unknown[]).filter((u) => typeof u === 'string' && u.startsWith('http')) : [];
     if (!imgs.length || avoid.has(id)) continue;
     const p = profit.get(id) ?? 0;
     const score = 2 + Math.min(Math.max(p, 0), 600) / 120 + Math.random() * 2.2 - 3.2 * (used.get(id) || 0);
@@ -99,9 +99,9 @@ export async function pickProduct(opts: { category?: string; avoidIds?: number[]
 }
 
 export async function listCategoriesWithCounts(): Promise<{ cat: string; n: number }[]> {
-  const { data } = await createServiceRoleClient().from('custom_products').select('cat').eq('is_hidden', false).gt('stock', 0).limit(3000);
+  const rows = await fetchAllRows<{ cat: string | null; is_hidden: boolean | null; stock: number | null }>(createServiceRoleClient(), 'custom_products', 'cat, is_hidden, stock', 'id', true);
   const m = new Map<string, number>();
-  for (const r of data || []) m.set(String(r.cat || 'অন্যান্য'), (m.get(String(r.cat || 'অন্যান্য')) || 0) + 1);
+  for (const r of rows) if (r.is_hidden !== true && Number(r.stock) > 0) m.set(String(r.cat || 'অন্যান্য'), (m.get(String(r.cat || 'অন্যান্য')) || 0) + 1);
   return Array.from(m, ([cat, n]) => ({ cat, n })).sort((a, b) => b.n - a.n).slice(0, 20);
 }
 

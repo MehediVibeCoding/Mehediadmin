@@ -411,7 +411,6 @@ export default function UddoogAiTab({ onChanged }: { onChanged: () => void }) {
               <span className="mb-1 block font-body text-[13px] font-extrabold text-ink">নিয়মের খাতা</span>
               <textarea rows={7} className={FIELD} defaultValue={config.rules} onBlur={(e) => e.target.value !== config.rules && setCfg({ rules: e.target.value })} />
               <span className="font-body text-[11.5px] text-muted">প্রতিটা লেখার সাথে AI এটা পড়ে। ঘরের বাইরে চাপলে সেভ হয়।</span>
-              <button type="button" className={`${PRIMARY} mt-2`}>নিয়ম সেভ করুন</button>
             </label>
             {([['model1', 'প্রথম মডেল', 'ফাঁকা = Helium'], ['model2', 'দ্বিতীয় মডেল', 'ফাঁকা = Hydrogen']] as const).map(([k, l, ph]) => (
               <label key={k} className="block">
@@ -442,7 +441,7 @@ export default function UddoogAiTab({ onChanged }: { onChanged: () => void }) {
           <div className="flex"><SearchBox value={search} onChange={setSearch} placeholder="নাম দিয়ে খুঁজুন" /></div>
           {view === 'review' && green > 0 && (
             <button type="button" disabled={running} className={`${PRIMARY} w-full`}
-              onClick={() => setAsking({ title: 'একসাথে বসাবেন?', message: `সবুজ চিহ্নের ${Math.min(green, 10)}টা খসড়া বসবে।`, label: 'বসান', tone: 'brand', run: () => void publishGreen() })}>
+              onClick={() => setAsking({ title: 'একসাথে বসাবেন?', message: `সবুজ চিহ্নের ${green}টা খসড়া বসবে।`, label: 'বসান', tone: 'brand', run: () => void publishGreen() })}>
               সবুজ {green}টা একসাথে প্রকাশ
             </button>
           )}

@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 
 export const CARD = 'rounded-[20px] border border-white/90 bg-white shadow-sh1';
 export const PANEL = 'rounded-[24px] border border-white/90 bg-white p-3.5 shadow-sh1 sm:p-4';
-const B = 'inline-flex h-10 items-center justify-center gap-1.5 rounded-full px-4 font-body text-[12.5px] font-extrabold transition-all duration-brand active:scale-95 disabled:opacity-50';
+const B = 'inline-flex h-11 lg:h-10 items-center justify-center gap-1.5 rounded-full px-4 font-body text-[12.5px] font-extrabold transition-all duration-brand active:scale-95 disabled:opacity-50';
 export const BTN = `${B} bg-brand-light text-white hover:bg-brand-light-hover`;
 export const BTN_LIGHT = `${B} bg-surface-muted text-ink hover:bg-border-base`;
 export const BTN_SKY = `${B} border border-brand-light/40 bg-brand-light/10 text-ink`;
@@ -45,7 +45,7 @@ export function Chips<T extends string>({ items, value, onChange }: { items: { i
         const on = c.id === value;
         return (
           <button key={c.id} type="button" onClick={() => onChange(c.id)} aria-pressed={on}
-            className={`flex h-9 shrink-0 items-center gap-2 rounded-full border px-3.5 font-body text-[12px] font-extrabold transition-all duration-brand active:scale-95 ${on ? 'border-brand-light bg-brand-light text-white' : 'border-border-base/80 bg-white text-ink'}`}>
+            className={`flex h-11 lg:h-9 shrink-0 items-center gap-2 rounded-full border px-3.5 font-body text-[12px] font-extrabold transition-all duration-brand active:scale-95 ${on ? 'border-brand-light bg-brand-light text-white' : 'border-border-base/80 bg-white text-ink'}`}>
             {c.label}
             {typeof c.count === 'number' && <span className={`min-w-[22px] rounded-full px-1.5 text-center text-[10.5px] font-black leading-[18px] ${on ? 'bg-white/25' : 'bg-surface-muted text-muted'}`}>{c.count}</span>}
           </button>

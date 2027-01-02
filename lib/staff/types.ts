@@ -29,6 +29,30 @@ export interface Slot {
   on: boolean;
 }
 
+export interface StaffTaskToggles {
+  posts: boolean;
+  brief: boolean;
+  watch: boolean;
+  audit: boolean;
+  blog: boolean;
+  competitor: boolean;
+  seo: boolean;
+  weekly: boolean;
+}
+
+export interface StaffTtlConfig {
+  plannedExpireHours: number;
+  reviewExpireHours: number;
+  publishGraceHours: number;
+  minSpacingMinutes: number;
+  maxDraftBacklog: number;
+}
+
+export interface StaffPricingFloor {
+  minMarginTk: number;
+  minMarginPct: number;
+}
+
 export interface StaffConfig {
   enabled: boolean;
   /** প্রোডাক্টের কাজ লাইনে থাকলে নতুন AI কাজ ধরবে না */
@@ -37,12 +61,16 @@ export interface StaffConfig {
   writerModel: string;
   slots: Slot[];
   blogPerWeek: number;
+  defaultBlogTemplateKey: string;
   auditPerDay: number;
   competitors: string[];
   platforms: { facebook: boolean; instagram: boolean; threads: boolean };
   brandName: string;
   /** ক্যাপশনে অতিরিক্ত নিয়ম (আপনার নিজের কথায়) */
   extraRules: string;
+  tasks: StaffTaskToggles;
+  ttl: StaffTtlConfig;
+  pricingFloor: StaffPricingFloor;
 }
 
 export const DEFAULT_CONFIG: StaffConfig = {
@@ -57,16 +85,21 @@ export const DEFAULT_CONFIG: StaffConfig = {
     { id: 's4', time: '21:00', kind: 'direct_sale', on: true },
   ],
   blogPerWeek: 2,
+  defaultBlogTemplateKey: 'pillar',
   auditPerDay: 6,
   competitors: [],
   platforms: { facebook: true, instagram: true, threads: true },
-  brandName: 'ভাঙচুর',
+  brandName: 'Vangcur',
   extraRules: '',
+  tasks: { posts: true, brief: true, watch: true, audit: true, blog: true, competitor: true, seo: true, weekly: true },
+  ttl: { plannedExpireHours: 6, reviewExpireHours: 24, publishGraceHours: 2, minSpacingMinutes: 90, maxDraftBacklog: 6 },
+  pricingFloor: { minMarginTk: 150, minMarginPct: 15 },
 };
 
 export interface PostNote {
   level: 'red' | 'yellow' | 'info' | 'reject';
   text: string;
+  platform?: 'facebook' | 'instagram' | 'threads' | 'scene' | 'system';
 }
 
 export interface Captions {
@@ -75,7 +108,18 @@ export interface Captions {
   threads?: string;
 }
 
-export type PostStatus = 'planned' | 'needs_image' | 'review' | 'approved' | 'publishing' | 'published' | 'failed' | 'rejected';
+export type PostStatus =
+  | 'planned' | 'needs_image' | 'review' | 'approved' | 'publishing' | 'published'
+  | 'failed' | 'rejected' | 'expired' | 'archived' | 'missed' | 'needs_attention';
+
+export interface PlatformPublishResult {
+  ok: boolean;
+  skipped?: boolean;
+  reason?: string;
+  id?: string;
+  at?: string;
+  error?: string;
+}
 
 export interface PostRow {
   id: string;
@@ -92,7 +136,7 @@ export interface PostRow {
   final_image_url: string | null;
   sources: { title: string; url: string }[];
   notes: PostNote[];
-  results: Record<string, { ok: boolean; id?: string; at?: string; error?: string }>;
+  results: Record<string, PlatformPublishResult>;
   blog: BlogDraft | null;
   error: string | null;
   attempts: number;
@@ -112,6 +156,7 @@ export interface BlogDraft {
   sources: { title: string; url: string }[];
   pageId?: string;
   pageUrl?: string;
+  templateKey?: string;
 }
 
 export type ReportKind = 'brief' | 'watch' | 'audit' | 'competitor' | 'seo' | 'weekly';
@@ -137,10 +182,26 @@ export interface AuditProposal {
   proposed: string;
   why: string;
   applicable: boolean;
+  auditorNote?: string;
+  baseHash?: string;
+  expiresAt?: string;
+  backup?: string | null;
+  appliedAt?: string | null;
+}
+
+export interface TokenHealth {
+  provider: 'facebook' | 'instagram' | 'threads';
+  configured: boolean;
+  source: 'db' | 'env' | 'none';
+  expiresAt: string | null;
+  daysLeft: number | null;
+  status: 'ok' | 'expiring' | 'expired' | 'missing';
+  lastError?: string | null;
 }
 
 export interface StaffState {
-  lastRun: Partial<Record<'brief' | 'watch' | 'competitor' | 'seo' | 'weekly' | 'blog' | 'plan', string>>;
+  lastRun: Partial<Record<'brief' | 'watch' | 'competitor' | 'seo' | 'weekly' | 'blog' | 'plan' | 'tokenRefresh' | 'expire', string>>;
+  retryAfter?: Partial<Record<'brief' | 'watch' | 'competitor' | 'seo' | 'weekly' | 'blog', { at: string; count: number; error: string }>>;
   lastPaused?: string | null;
   lastTick?: { at: string; state: string; message: string } | null;
 }

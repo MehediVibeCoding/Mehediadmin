@@ -1,6 +1,9 @@
 // অনুমোদিত পোস্ট Facebook, Instagram ও Threads-এ পাঠানো। অনুমোদন ছাড়া কিছুই যায় না।
 import { createServiceRoleClient } from '@/lib/supabase/server';
+import { priceNumbers } from '@/lib/rules/validators';
+import { isTimeSensitiveEventPost } from '@/lib/rules/bdCalendar';
 import { POSTS } from './posts';
+import { getActiveThreadsToken } from './tokens';
 import type { PostRow, StaffConfig, StaffStep } from './types';
 
 const V = () => process.env.META_GRAPH_VERSION?.trim() || 'v25.0';
@@ -69,7 +72,8 @@ async function postInstagram(text: string, image: string): Promise<string> {
 
 async function postThreads(text: string, image: string | null): Promise<string> {
   const uid = process.env.THREADS_USER_ID!;
-  const token = process.env.THREADS_ACCESS_TOKEN!;
+  const token = await getActiveThreadsToken();
+  if (!token) throw new Error('Threads টোকেন নেই');
   const c = await api(`${TH}/${uid}/threads`, {
     media_type: image ? 'IMAGE' : 'TEXT',
     text,
@@ -87,7 +91,9 @@ export async function testPlatform(p: keyof PlatformStatus): Promise<string> {
   const have = platformsConfigured();
   if (!have[p]) throw new Error('এই প্ল্যাটফর্মের env সেট করা নেই');
   if (p === 'threads') {
-    const j = await api(`${TH}/me`, { fields: 'username', access_token: process.env.THREADS_ACCESS_TOKEN! }, 'GET');
+    const token = await getActiveThreadsToken();
+    if (!token) throw new Error('Threads টোকেন নেই');
+    const j = await api(`${TH}/me`, { fields: 'username', access_token: token }, 'GET');
     return `Threads যুক্ত: @${String(j.username || '')}`;
   }
   if (p === 'instagram') {
@@ -108,13 +114,17 @@ export async function publishPost(row: PostRow, cfg: StaffConfig): Promise<{ ok:
   if (cfg.platforms.facebook && have.facebook && row.captions.facebook && !results.facebook?.ok) {
     todo.push(['facebook', () => postFacebook(row.captions.facebook!, image)]);
   }
-  if (cfg.platforms.instagram && have.instagram && row.captions.instagram && image && !results.instagram?.ok) {
-    todo.push(['instagram', () => postInstagram(row.captions.instagram!, image)]);
+  if (cfg.platforms.instagram && have.instagram && row.captions.instagram && !results.instagram?.ok) {
+    if (image) {
+      todo.push(['instagram', () => postInstagram(row.captions.instagram!, image)]);
+    } else {
+      results.instagram = { ok: true, skipped: true, reason: 'ছবি না থাকায় Instagram-এ পোস্ট করা হয়নি', at: new Date().toISOString() };
+    }
   }
   if (cfg.platforms.threads && have.threads && row.captions.threads && !results.threads?.ok) {
     todo.push(['threads', () => postThreads(row.captions.threads!, image)]);
   }
-  if (!todo.length && !Object.values(results).some((r) => r.ok)) {
+  if (!todo.length && !Object.values(results).some((r) => r.ok && !r.skipped)) {
     return { ok: false, results, error: 'কোনো প্ল্যাটফর্ম যুক্ত বা চালু নেই (সেটিংস দেখুন)' };
   }
   for (const [name, fn] of todo) {
@@ -132,26 +142,53 @@ export async function publishPost(row: PostRow, cfg: StaffConfig): Promise<{ ok:
 /** সময় হয়ে যাওয়া অনুমোদিত পোস্ট থেকে একটা প্রকাশ করে */
 export async function publishNextDue(cfg: StaffConfig): Promise<StaffStep | null> {
   const db = createServiceRoleClient();
-  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  // দুই পোস্টের মাঝে ন্যূনতম স্পেসিং গার্ড (স্প্যাম ঠেকাতে)
+  const { data: recentPub } = await db.from(POSTS).select('published_at').eq('status', 'published').neq('kind', 'blog').order('published_at', { ascending: false }).limit(1).maybeSingle();
+  if (recentPub?.published_at && nowMs - Date.parse(String(recentPub.published_at)) < cfg.ttl.minSpacingMinutes * 60_000) {
+    return null;
+  }
+  const graceStart = new Date(nowMs - cfg.ttl.publishGraceHours * 3600_000).toISOString();
   const { data } = await db
     .from(POSTS)
     .select('*')
     .in('status', ['approved', 'failed'])
     .neq('kind', 'blog')
     .lte('scheduled_for', nowIso)
-    .gte('scheduled_for', new Date(Date.now() - 36 * 3600_000).toISOString())
+    .gte('scheduled_for', graceStart)
     .lt('attempts', 3)
     .or(`locked_until.is.null,locked_until.lt.${nowIso}`)
     .order('scheduled_for', { ascending: true })
     .limit(1);
   const row = (data?.[0] as PostRow | undefined) ?? null;
-  // 'failed' সারি শুধু তখনই আবার চেষ্টা হয় যখন কিছু প্ল্যাটফর্ম আগে সফল হয়েছিল (বাকিগুলো ফেরত আনতে)
   if (!row) return null;
   if (row.status === 'failed' && !Object.values(row.results || {}).some((r) => r.ok === false)) return null;
+  if (isTimeSensitiveEventPost(row.kind, row.topic) && nowMs - Date.parse(row.scheduled_for) > 6 * 3600_000) {
+    await db.from(POSTS).update({ status: 'missed', error: 'উৎসব/শুক্রবারের সময় পার হয়ে যাওয়ায় পোস্ট ছাড়া হয়নি', updated_at: nowIso }).eq('id', row.id);
+    return { state: 'idle', message: 'সময়োত্তীর্ণ উৎসব পোস্ট missed হিসেবে আটকানো হয়েছে' };
+  }
+  // প্রি-ফ্লাইট লাইভ চেক: প্রোডাক্ট লুকানো / স্টক ০ / দাম বদলে গেলে পোস্ট হোল্ড
+  if (row.product_id) {
+    const { data: prod } = await db.from('custom_products').select('price, old, stock, is_hidden').eq('id', row.product_id).maybeSingle();
+    const staleReason = !prod
+      ? 'প্রোডাক্টটি ডাটাবেজে পাওয়া যায়নি'
+      : prod.is_hidden
+      ? 'প্রোডাক্টটি এখন লুকানো আছে'
+      : Number(prod.stock) <= 0
+      ? 'প্রোডাক্টটি এখন স্টক আউট'
+      : priceNumbers([row.captions.facebook, row.captions.instagram, row.captions.threads].filter(Boolean).join(' ')).some((n) => ![Number(prod.price), Number(prod.old)].includes(n))
+      ? `প্রোডাক্টের লাইভ দাম এখন ৳${prod.price}, ক্যাপশনের দাম পুরনো`
+      : null;
+    if (staleReason) {
+      await db.from(POSTS).update({ status: 'needs_attention', error: `প্রকাশ আটকানো হয়েছে: ${staleReason}`, updated_at: nowIso }).eq('id', row.id);
+      return { state: 'idle', message: `পোস্ট হোল্ড করা হয়েছে (${staleReason})` };
+    }
+  }
 
   const claimed = await db
     .from(POSTS)
-    .update({ status: 'publishing', locked_until: new Date(Date.now() + 4 * 60_000).toISOString() })
+    .update({ status: 'publishing', locked_until: new Date(nowMs + 4 * 60_000).toISOString() })
     .eq('id', row.id)
     .eq('status', row.status)
     .select('id');

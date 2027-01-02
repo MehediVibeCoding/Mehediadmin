@@ -6,6 +6,7 @@ import { answerQuestion, deleteQuestion, deleteAnswer } from '@/app/actions/prod
 import { useToast } from '@/components/admin/Toast';
 import Pagination, { PAGE_SIZE } from '@/components/common/Pagination';
 import ConfirmDialog from '@/components/common/ConfirmDialog';
+import AiDraftButton from './AiDraftButton';
 import { formatDateBn } from '@/lib/dateFormat';
 
 interface Props {
@@ -108,6 +109,7 @@ function AnswerQuestionModal({
             autoFocus
             className="w-full rounded-2xl border border-border-base/90 bg-white p-3.5 font-body text-[13px] font-medium leading-relaxed text-ink transition-all duration-brand placeholder:text-muted/60"
           />
+          <AiDraftButton kind="question" id={question.id} onDraft={setAnswer} />
         </div>
 
         {/* ফুটার */}

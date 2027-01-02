@@ -23,7 +23,7 @@ export default function StaffShell({ initial }: { initial: StaffOverview }) {
 
   const refresh = useCallback(() => { getStaffOverview().then(setOv).catch(() => {}); }, []);
   useEffect(() => {
-    const t = setInterval(() => { if (document.visibilityState === 'visible') refresh(); }, 45_000);
+    const t = setInterval(() => { if (document.visibilityState === 'visible') refresh(); }, 90_000);
     return () => clearInterval(t);
   }, [refresh]);
 
@@ -64,7 +64,10 @@ export default function StaffShell({ initial }: { initial: StaffOverview }) {
           {c.needsImage > 0 && <Pill tone="amber">ছবি দরকার: {c.needsImage.toLocaleString('bn-BD')}টি</Pill>}
           {c.review > 0 && <Pill tone="sky">অনুমোদনের অপেক্ষায়: {c.review.toLocaleString('bn-BD')}টি</Pill>}
           {c.approved > 0 && <Pill tone="green">সময়ের অপেক্ষায়: {c.approved.toLocaleString('bn-BD')}টি</Pill>}
-          <button type="button" className={`${BTN_SKY} !h-8 ml-auto`} disabled={running} onClick={runNow}>{running ? 'চলছে…' : 'এখনই একধাপ চালান'}</button>
+          {(c.attention ?? 0) > 0 && <Pill tone="red">হোল্ড: {(c.attention ?? 0).toLocaleString('bn-BD')}টি</Pill>}
+          {(c.missed ?? 0) > 0 && <Pill tone="amber">মিসড: {(c.missed ?? 0).toLocaleString('bn-BD')}টি</Pill>}
+          {ov.tokenHealth?.some((t) => t.status === 'expiring' || t.status === 'expired') && <Pill tone="red">টোকেন নবায়ন দরকার</Pill>}
+          <button type="button" className={`${BTN_SKY} ml-auto h-11 lg:h-9`} disabled={running} onClick={runNow}>{running ? 'চলছে…' : 'এখনই একধাপ চালান'}</button>
         </div>
         {tick && tick.state !== 'idle' && <p className="mt-2 font-body text-[12px] font-medium text-muted">{tick.message}</p>}
         {ov.keys.length > 0 && (

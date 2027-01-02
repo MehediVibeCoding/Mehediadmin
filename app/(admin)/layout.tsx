@@ -4,6 +4,7 @@ import { ToastProvider } from '@/components/admin/Toast';
 import { OrdersRealtimeProvider } from '@/components/admin/OrdersRealtimeProvider';
 import CatalogSyncBanner from '@/components/admin/CatalogSyncBanner';
 import AdminSwrConfig from '@/components/admin/AdminSwrConfig';
+import PandaWidget from '@/components/panda/PandaWidget';
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
   return (
@@ -25,6 +26,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
             </div>
           </main>
         </div>
+        <PandaWidget />
       </OrdersRealtimeProvider>
       </AdminSwrConfig>
     </ToastProvider>

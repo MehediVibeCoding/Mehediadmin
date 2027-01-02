@@ -15,6 +15,10 @@ const STATUS: Record<string, { label: string; tone: 'gray' | 'sky' | 'green' | '
   published: { label: 'প্রকাশিত', tone: 'green' },
   failed: { label: 'ব্যর্থ', tone: 'red' },
   rejected: { label: 'বাতিল', tone: 'gray' },
+  expired: { label: 'মেয়াদ শেষ', tone: 'gray' },
+  archived: { label: 'সংরক্ষিত', tone: 'gray' },
+  missed: { label: 'মিসড', tone: 'amber' },
+  needs_attention: { label: 'হোল্ড (দেখুন)', tone: 'red' },
 };
 
 const when = (iso: string) => new Date(iso).toLocaleString('bn-BD', { timeZone: 'Asia/Dhaka', weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
@@ -130,13 +134,13 @@ function PostCard({ post, onChanged }: { post: PostRow; onChanged: () => void })
           {post.sources.length > 0 && (
             <details className="mt-3 font-body text-[12px] text-muted">
               <summary className="cursor-pointer font-extrabold">তথ্যসূত্র ({post.sources.length})</summary>
-              <ul className="mt-1 list-disc space-y-0.5 pl-5">{post.sources.map((s) => <li key={s.url}><a className="text-brand-primary underline" href={s.url} target="_blank" rel="noopener noreferrer">{s.title}</a></li>)}</ul>
+              <ul className="mt-1 list-disc space-y-0.5 pl-5">{post.sources.map((s) => <li key={s.url}><a className="text-[#0F6FC6] underline" href={s.url} target="_blank" rel="noopener noreferrer">{s.title}</a></li>)}</ul>
             </details>
           )}
 
           {Object.keys(post.results || {}).length > 0 && (
             <div className="mt-3 flex flex-wrap gap-1.5">
-              {Object.entries(post.results).map(([k, r]) => <Pill key={k} tone={r.ok ? 'green' : 'red'}>{k}{r.ok ? ' ✓' : ` ✗ ${r.error?.slice(0, 50) || ''}`}</Pill>)}
+              {Object.entries(post.results).map(([k, r]) => <Pill key={k} tone={r.skipped ? 'amber' : r.ok ? 'green' : 'red'}>{k}{r.skipped ? ` (বাদ: ${r.reason || 'ছবি নেই'})` : r.ok ? ' ✓' : ` ✗ ${r.error?.slice(0, 50) || ''}`}</Pill>)}
             </div>
           )}
           {post.error && <p className="mt-2 font-body text-[12px] font-semibold text-danger">{post.error}</p>}
@@ -207,7 +211,7 @@ export default function PostsTab({ onChanged }: { onChanged: () => void }) {
       <details className={PANEL}>
         <summary className="cursor-pointer font-body text-[13px] font-extrabold text-ink">+ আলাদা একটা পোস্ট যোগ করুন</summary>
         <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-          <select value={kind} onChange={(e) => setKind(e.target.value as PostKind)} className={INPUT}>
+          <select value={kind} onChange={(e) => setKind(e.target.value as PostKind)} className={`${INPUT} select-chevron`}>
             {POST_KINDS.map((k) => <option key={k.id} value={k.id}>{k.label}</option>)}
           </select>
           <input type="datetime-local" value={when2} onChange={(e) => setWhen2(e.target.value)} className={INPUT} />

@@ -4,7 +4,19 @@ import { createSign } from 'node:crypto';
 const b64url = (b: Buffer | string) => Buffer.from(b).toString('base64').replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
 let cached: { token: string; exp: number } | null = null;
 
-export const gscConfigured = () => !!(process.env.GSC_SITE_URL && process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL && process.env.GOOGLE_PRIVATE_KEY);
+function loadCreds(): { email: string; key: string } | null {
+  const raw = process.env.GOOGLE_SERVICE_ACCOUNT_KEY?.trim();
+  if (raw) {
+    try {
+      const j = JSON.parse(raw) as { client_email?: string; private_key?: string };
+      if (j.client_email && j.private_key) return { email: j.client_email, key: normalizeKey(j.private_key) };
+    } catch { /* fallback to separate env vars */ }
+  }
+  const email = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL?.trim();
+  const key = process.env.GOOGLE_PRIVATE_KEY;
+  return email && key ? { email, key: normalizeKey(key) } : null;
+}
+export const gscConfigured = () => !!(process.env.GSC_SITE_URL && loadCreds());
 
 function normalizeKey(k: string): string {
   let s = k.trim();
@@ -15,15 +27,17 @@ function normalizeKey(k: string): string {
 async function token(): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   if (cached && cached.exp - 60 > now) return cached.token;
+  const creds = loadCreds();
+  if (!creds) throw new Error('Google সার্ভিস অ্যাকাউন্ট env সেট করা নেই');
   const header = b64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
   const claim = b64url(JSON.stringify({
-    iss: process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL,
+    iss: creds.email,
     scope: 'https://www.googleapis.com/auth/webmasters.readonly',
     aud: 'https://oauth2.googleapis.com/token',
     iat: now,
     exp: now + 3600,
   }));
-  const sig = b64url(createSign('RSA-SHA256').update(`${header}.${claim}`).sign(normalizeKey(process.env.GOOGLE_PRIVATE_KEY!)));
+  const sig = b64url(createSign('RSA-SHA256').update(`${header}.${claim}`).sign(creds.key));
   const res = await fetch('https://oauth2.googleapis.com/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
