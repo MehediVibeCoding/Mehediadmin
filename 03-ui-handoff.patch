@@ -1,0 +1,373 @@
+diff --git a/components/uddoog/ui.tsx b/components/uddoog/ui.tsx
+--- a/components/uddoog/ui.tsx
++++ b/components/uddoog/ui.tsx
+@@ -4,5 +4,5 @@
+ export const CARD = 'rounded-[20px] border border-white/90 bg-white shadow-sh1';
+ export const PANEL = 'rounded-[24px] border border-white/90 bg-white p-3.5 shadow-sh1 sm:p-4';
+-const B = 'inline-flex h-10 items-center justify-center gap-1.5 rounded-full px-4 font-body text-[12.5px] font-extrabold transition-all duration-brand active:scale-95 disabled:opacity-50';
++const B = 'inline-flex h-11 lg:h-10 items-center justify-center gap-1.5 rounded-full px-4 font-body text-[12.5px] font-extrabold transition-all duration-brand active:scale-95 disabled:opacity-50';
+ export const BTN = `${B} bg-brand-light text-white hover:bg-brand-light-hover`;
+ export const BTN_LIGHT = `${B} bg-surface-muted text-ink hover:bg-border-base`;
+@@ -45,5 +45,5 @@ export function Chips<T extends string>({ items, value, onChange }: { items: { i
+         const on = c.id === value;
+         return (
+           <button key={c.id} type="button" onClick={() => onChange(c.id)} aria-pressed={on}
+-            className={`flex h-9 shrink-0 items-center gap-2 rounded-full border px-3.5 font-body text-[12px] font-extrabold transition-all duration-brand active:scale-95 ${on ? 'border-brand-light bg-brand-light text-white' : 'border-border-base/80 bg-white text-ink'}`}>
++            className={`flex h-11 lg:h-9 shrink-0 items-center gap-2 rounded-full border px-3.5 font-body text-[12px] font-extrabold transition-all duration-brand active:scale-95 ${on ? 'border-brand-light bg-brand-light text-white' : 'border-border-base/80 bg-white text-ink'}`}>
+             {c.label}
+             {typeof c.count === 'number' && <span className={`min-w-[22px] rounded-full px-1.5 text-center text-[10.5px] font-black leading-[18px] ${on ? 'bg-white/25' : 'bg-surface-muted text-muted'}`}>{c.count}</span>}
+diff --git a/app/(admin)/ai-staff/loading.tsx b/app/(admin)/ai-staff/loading.tsx
+--- a/app/(admin)/ai-staff/loading.tsx
++++ b/app/(admin)/ai-staff/loading.tsx
+@@ -1,5 +1,22 @@
+-import PageSkeleton from '@/components/admin/PageSkeleton';
+-
+ export default function Loading() {
+-  return <PageSkeleton />;
++  return (
++    <div className="mx-auto w-full max-w-[900px] space-y-3">
++      <div className="rounded-[24px] border border-white/90 bg-white p-4 shadow-sh1">
++        <div className="h-5 w-32 animate-pulse rounded-brand bg-black/[.06]" />
++        <div className="mt-2 h-3.5 w-60 animate-pulse rounded-brand bg-black/[.06]" />
++        <div className="mt-3 flex gap-2">
++          <div className="h-7 w-24 animate-pulse rounded-full bg-black/[.06]" />
++          <div className="h-7 w-28 animate-pulse rounded-full bg-black/[.06]" />
++          <div className="ml-auto h-9 w-36 animate-pulse rounded-full bg-black/[.06]" />
++        </div>
++      </div>
++      <div className="flex gap-1 rounded-full border border-white/90 bg-white p-1 shadow-sh1">
++        {[0, 1, 2, 3].map((i) => (
++          <div key={i} className="h-10 flex-1 animate-pulse rounded-full bg-black/[.06]" />
++        ))}
++      </div>
++      {[0, 1, 2].map((i) => (
++        <div key={i} className="h-40 animate-pulse rounded-[24px] border border-white/90 bg-white shadow-sh1" />
++      ))}
++    </div>
++  );
+ }
+diff --git a/components/staff/BlogTab.tsx b/components/staff/BlogTab.tsx
+--- a/components/staff/BlogTab.tsx
++++ b/components/staff/BlogTab.tsx
+@@ -3,5 +3,5 @@
+ import { useCallback, useEffect, useState } from 'react';
+-import { approveBlog, listPosts } from '@/app/actions/staff';
++import { approveBlog, listPosts, rejectBlog } from '@/app/actions/staff';
+ import { useToast } from '@/components/admin/Toast';
+-import { BTN, BTN_LIGHT, Empty, ErrorNote, Loading, PANEL, Pill } from '@/components/uddoog/ui';
++import { BTN, BTN_DANGER, BTN_LIGHT, Empty, ErrorNote, Loading, PANEL, Pill } from '@/components/uddoog/ui';
+ import type { PostRow } from '@/lib/staff/types';
+@@ -42,4 +42,4 @@ export default function BlogTab({ onChanged }: { onChanged: () => void }) {
+             <div className="flex flex-wrap items-center gap-2">
+-              <Pill tone={r.status === 'published' ? 'green' : r.status === 'approved' ? 'sky' : 'amber'}>{r.status === 'published' ? 'প্রকাশিত' : r.status === 'approved' ? 'খসড়া গাইড পেজে' : 'অনুমোদনের অপেক্ষায়'}</Pill>
++              <Pill tone={r.status === 'published' ? 'green' : r.status === 'approved' ? 'sky' : r.status === 'rejected' ? 'gray' : 'amber'}>{r.status === 'published' ? 'প্রকাশিত' : r.status === 'approved' ? 'খসড়া গাইড পেজে' : r.status === 'rejected' ? 'বাতিল' : 'অনুমোদনের অপেক্ষায়'}</Pill>
+               <span className="font-body text-[12px] font-semibold text-muted">{new Date(r.created_at).toLocaleDateString('bn-BD', { timeZone: 'Asia/Dhaka' })}</span>
+             </div>
+@@ -50,4 +50,4 @@ export default function BlogTab({ onChanged }: { onChanged: () => void }) {
+             )}
+-            <button type="button" className="mt-2 font-body text-[12.5px] font-extrabold text-brand-primary" onClick={() => setOpen(open === r.id ? null : r.id)}>{open === r.id ? 'লুকান' : 'পুরো লেখা পড়ুন'}</button>
++            <button type="button" className="mt-2 font-body text-[12.5px] font-extrabold text-[#0F6FC6]" onClick={() => setOpen(open === r.id ? null : r.id)}>{open === r.id ? 'লুকান' : 'পুরো লেখা পড়ুন'}</button>
+             {open === r.id && (
+               <div className="mt-2 space-y-3 font-body text-[13px] leading-relaxed text-ink">
+@@ -58,10 +58,11 @@ export default function BlogTab({ onChanged }: { onChanged: () => void }) {
+                 {b.faqs.length > 0 && <div><h4 className="font-extrabold">সচরাচর প্রশ্ন</h4>{b.faqs.map((f, i) => <p key={i} className="mt-1"><b>{f.q}</b> {f.a}</p>)}</div>}
+-                {b.sources.length > 0 && <div><h4 className="font-extrabold">তথ্যসূত্র</h4>{b.sources.map((s) => <p key={s.url}><a className="text-brand-primary underline" href={s.url} target="_blank" rel="noopener noreferrer">{s.title}</a></p>)}</div>}
++                {b.sources.length > 0 && <div><h4 className="font-extrabold">তথ্যসূত্র</h4>{b.sources.map((s) => <p key={s.url}><a className="text-[#0F6FC6] underline" href={s.url} target="_blank" rel="noopener noreferrer">{s.title}</a></p>)}</div>}
+               </div>
+             )}
+-            {!done && (
++            {!done && r.status !== 'rejected' && (
+               <div className="mt-3 flex flex-wrap gap-2">
+                 <button type="button" className={BTN} disabled={!!busy} onClick={() => act(r.id, true)}>{busy === r.id + 'true' ? '…' : 'অনুমোদন ও প্রকাশ'}</button>
+                 <button type="button" className={BTN_LIGHT} disabled={!!busy} onClick={() => act(r.id, false)}>শুধু খসড়া গাইড পেজে রাখুন</button>
++                <button type="button" className={BTN_DANGER} disabled={!!busy} onClick={async () => { setBusy(r.id + 'rej'); try { const res = await rejectBlog(r.id, 'মালিক বাতিল করেছেন'); showToast(res.message); if (res.ok) { load(); onChanged(); } } finally { setBusy(''); } }}>বাতিল</button>
+               </div>
+             )}
+diff --git a/components/staff/ReportsTab.tsx b/components/staff/ReportsTab.tsx
+--- a/components/staff/ReportsTab.tsx
++++ b/components/staff/ReportsTab.tsx
+@@ -3,3 +3,3 @@
+ import { useCallback, useEffect, useState } from 'react';
+-import { applyProposal, listReports, setReportStatus } from '@/app/actions/staff';
++import { applyProposal, listReports, revertProposal, setReportStatus } from '@/app/actions/staff';
+ import { useToast } from '@/components/admin/Toast';
+@@ -30,10 +30,19 @@ export default function ReportsTab() {
+   const apply = async (id: string, i: number) => {
+     setBusy(id + i);
+     try {
+       const r = await applyProposal(id, i);
+       showToast(r.message);
+       if (r.ok) load();
+     } finally {
+       setBusy('');
+     }
+   };
++  const revert = async (id: string, i: number) => {
++    setBusy(id + 'u' + i);
++    try {
++      const r = await revertProposal(id, i);
++      showToast(r.message);
++      if (r.ok) load();
++    } finally {
++      setBusy('');
++    }
++  };
+ 
+@@ -63,8 +72,11 @@ export default function ReportsTab() {
+                     <p className="mt-1 font-body text-[13px] font-semibold text-ink">{p.proposed}</p>
+                     <p className="mt-1 font-body text-[11.5px] font-medium text-muted">{p.why}</p>
++                    {p.auditorNote && <p className="mt-1 font-body text-[11.5px] font-bold text-[#92400E]">{p.auditorNote}</p>}
+                     {p.applicable ? (
+                       <button type="button" className={`${BTN} mt-2`} disabled={!!busy} onClick={() => apply(r.id, i)}>{busy === r.id + i ? '…' : 'এটা বসান'}</button>
++                    ) : p.appliedAt && p.backup !== undefined ? (
++                      <button type="button" className={`${BTN_LIGHT} mt-2`} disabled={!!busy} onClick={() => revert(r.id, i)}>{busy === r.id + 'u' + i ? '…' : 'আগের লেখায় ফিরুন'}</button>
+                     ) : (
+                       <p className="mt-1.5 font-body text-[11.5px] font-extrabold text-muted">বসানো হয়েছে বা নিজে এডিট করতে হবে</p>
+                     )}
+diff --git a/components/staff/StaffShell.tsx b/components/staff/StaffShell.tsx
+--- a/components/staff/StaffShell.tsx
++++ b/components/staff/StaffShell.tsx
+@@ -62,6 +62,10 @@ export default function StaffShell({ initial }: { initial: StaffOverview }) {
+           {ov.productBusy && ov.config.yieldToProducts && <Pill tone="amber">প্রোডাক্টের কাজ চলছে, তাই AI কর্মী অপেক্ষায়</Pill>}
+           {tick && <Pill tone={tick.state === 'error' ? 'red' : tick.state === 'paused' ? 'amber' : 'gray'}>{STATE_TEXT[tick.state] ?? tick.state} · {clock(tick.at)}</Pill>}
+           {c.needsImage > 0 && <Pill tone="amber">ছবি দরকার: {c.needsImage.toLocaleString('bn-BD')}টি</Pill>}
+           {c.review > 0 && <Pill tone="sky">অনুমোদনের অপেক্ষায়: {c.review.toLocaleString('bn-BD')}টি</Pill>}
+           {c.approved > 0 && <Pill tone="green">সময়ের অপেক্ষায়: {c.approved.toLocaleString('bn-BD')}টি</Pill>}
+-          <button type="button" className={`${BTN_SKY} !h-8 ml-auto`} disabled={running} onClick={runNow}>{running ? 'চলছে…' : 'এখনই একধাপ চালান'}</button>
++          {(c.attention ?? 0) > 0 && <Pill tone="red">হোল্ড: {(c.attention ?? 0).toLocaleString('bn-BD')}টি</Pill>}
++          {(c.missed ?? 0) > 0 && <Pill tone="amber">মিসড: {(c.missed ?? 0).toLocaleString('bn-BD')}টি</Pill>}
++          {ov.tokenHealth?.some((t) => t.status === 'expiring' || t.status === 'expired') && <Pill tone="red">টোকেন নবায়ন দরকার</Pill>}
++          <button type="button" className={`${BTN_SKY} ml-auto h-11 lg:h-9`} disabled={running} onClick={runNow}>{running ? 'চলছে…' : 'এখনই একধাপ চালান'}</button>
+         </div>
+diff --git a/components/staff/PostsTab.tsx b/components/staff/PostsTab.tsx
+--- a/components/staff/PostsTab.tsx
++++ b/components/staff/PostsTab.tsx
+@@ -15,5 +15,9 @@ const STATUS: Record<string, { label: string; tone: 'gray' | 'sky' | 'green' | '
+   published: { label: 'প্রকাশিত', tone: 'green' },
+   failed: { label: 'ব্যর্থ', tone: 'red' },
+   rejected: { label: 'বাতিল', tone: 'gray' },
++  expired: { label: 'মেয়াদ শেষ', tone: 'gray' },
++  archived: { label: 'সংরক্ষিত', tone: 'gray' },
++  missed: { label: 'মিসড', tone: 'amber' },
++  needs_attention: { label: 'হোল্ড (দেখুন)', tone: 'red' },
+ };
+ 
+@@ -121,9 +125,9 @@ function PostCard({ post, onChanged }: { post: PostRow; onChanged: () => void })
+           {post.sources.length > 0 && (
+             <details className="mt-3 font-body text-[12px] text-muted">
+               <summary className="cursor-pointer font-extrabold">তথ্যসূত্র ({post.sources.length})</summary>
+-              <ul className="mt-1 list-disc space-y-0.5 pl-5">{post.sources.map((s) => <li key={s.url}><a className="text-brand-primary underline" href={s.url} target="_blank" rel="noopener noreferrer">{s.title}</a></li>)}</ul>
++              <ul className="mt-1 list-disc space-y-0.5 pl-5">{post.sources.map((s) => <li key={s.url}><a className="text-[#0F6FC6] underline" href={s.url} target="_blank" rel="noopener noreferrer">{s.title}</a></li>)}</ul>
+             </details>
+           )}
+ 
+           {Object.keys(post.results || {}).length > 0 && (
+             <div className="mt-3 flex flex-wrap gap-1.5">
+-              {Object.entries(post.results).map(([k, r]) => <Pill key={k} tone={r.ok ? 'green' : 'red'}>{k}{r.ok ? ' ✓' : ` ✗ ${r.error?.slice(0, 50) || ''}`}</Pill>)}
++              {Object.entries(post.results).map(([k, r]) => <Pill key={k} tone={r.skipped ? 'amber' : r.ok ? 'green' : 'red'}>{k}{r.skipped ? ` (বাদ: ${r.reason || 'ছবি নেই'})` : r.ok ? ' ✓' : ` ✗ ${r.error?.slice(0, 50) || ''}`}</Pill>)}
+             </div>
+           )}
+diff --git a/components/staff/SettingsTab.tsx b/components/staff/SettingsTab.tsx
+--- a/components/staff/SettingsTab.tsx
++++ b/components/staff/SettingsTab.tsx
+@@ -3,5 +3,6 @@
+ import { useState } from 'react';
+-import { checkPlatform, saveConfig, type StaffOverview } from '@/app/actions/staff';
++import { checkPlatform, refreshThreadsTokenNow, saveConfig, type StaffOverview } from '@/app/actions/staff';
+ import { useToast } from '@/components/admin/Toast';
++import Checkbox from '@/components/common/Checkbox';
+ import { BTN, BTN_LIGHT, BTN_SKY, INPUT, MICRO, PANEL, Pill, Toggle } from '@/components/uddoog/ui';
+-import { POST_KINDS, type Slot, type StaffConfig } from '@/lib/staff/types';
++import { POST_KINDS, type Slot, type StaffConfig, type StaffTaskToggles } from '@/lib/staff/types';
+@@ -40,7 +41,7 @@ export default function SettingsTab({ overview, onSaved }: { overview: StaffOver
+             <div key={s.id} className="flex flex-wrap items-center gap-2 rounded-[18px] border border-border-base/70 p-2.5">
+-              <input type="checkbox" checked={s.on} onChange={(e) => setSlot(i, { on: e.target.checked })} aria-label="চালু" className="h-5 w-5" />
++              <Checkbox checked={s.on} onChange={(v) => setSlot(i, { on: v })} label="চালু" />
+               <input type="time" value={s.time} onChange={(e) => setSlot(i, { time: e.target.value })} className={`${INPUT} !h-10 !w-[120px]`} />
+-              <select value={s.kind} onChange={(e) => setSlot(i, { kind: e.target.value as Slot['kind'] })} className={`${INPUT} !h-10 !w-auto min-w-[150px] flex-1`}>
++              <select value={s.kind} onChange={(e) => setSlot(i, { kind: e.target.value as Slot['kind'] })} className={`select-chevron appearance-none ${INPUT} !h-10 !w-auto min-w-[150px] flex-1`}>
+                 {POST_KINDS.map((k) => <option key={k.id} value={k.id}>{k.label}</option>)}
+               </select>
+               <button type="button" className={BTN_LIGHT} onClick={() => setCfg({ ...cfg, slots: cfg.slots.filter((_, j) => j !== i) })}>মুছুন</button>
+@@ -60,5 +61,5 @@ export default function SettingsTab({ overview, onSaved }: { overview: StaffOver
+               sub={overview.platforms[p] ? 'টোকেন বসানো আছে' : `টোকেন নেই, Vercel env লাগবে: ${ENV_HELP[p]}`} />
+             {overview.platforms[p] && (
+-              <button type="button" className="mb-2 font-body text-[12px] font-extrabold text-brand-primary" onClick={async () => { const r = await checkPlatform(p); showToast(r.message); }}>সংযোগ পরীক্ষা করুন</button>
++              <button type="button" className="mb-2 font-body text-[12px] font-extrabold text-[#0F6FC6]" onClick={async () => { const r = await checkPlatform(p); showToast(r.message); }}>সংযোগ পরীক্ষা করুন</button>
+             )}
+           </div>
+@@ -70,26 +71,61 @@ export default function SettingsTab({ overview, onSaved }: { overview: StaffOver
+         <p className={MICRO}>কাজের নিয়ম</p>
+         <Toggle on={cfg.yieldToProducts} onClick={() => setCfg({ ...cfg, yieldToProducts: !cfg.yieldToProducts })} label="প্রোডাক্টের কাজ আগে" sub="উদ্যোগের প্রোডাক্ট লাইনে থাকলে AI কর্মী নতুন কাজ ধরবে না (পোস্ট প্রকাশ বাদে)" />
++        <div className="my-2 divide-y divide-border-base/40 border-y border-border-base/60">
++          {([['posts', 'দিনের পোস্ট'], ['brief', 'সকালের ব্রিফ'], ['watch', 'সাইট পাহারা'], ['audit', 'প্রোডাক্ট অডিট'], ['blog', 'ব্লগ খসড়া'], ['competitor', 'প্রতিযোগী বিশ্লেষণ'], ['seo', 'SEO রিপোর্ট'], ['weekly', 'সাপ্তাহিক রিপোর্ট']] as [keyof StaffTaskToggles, string][]).map(([k, lbl]) => (
++            <Toggle key={k} on={cfg.tasks[k]} onClick={() => setCfg({ ...cfg, tasks: { ...cfg.tasks, [k]: !cfg.tasks[k] } })} label={lbl} />
++          ))}
++        </div>
+         <div className="mt-2 grid gap-2.5 sm:grid-cols-2">
+           <label className="font-body text-[12px] font-extrabold text-ink">সপ্তাহে ব্লগ<input type="number" min={0} max={7} value={cfg.blogPerWeek} onChange={(e) => setCfg({ ...cfg, blogPerWeek: Number(e.target.value) })} className={`${INPUT} mt-1`} /></label>
+           <label className="font-body text-[12px] font-extrabold text-ink">দিনে প্রোডাক্ট অডিট<input type="number" min={0} max={30} value={cfg.auditPerDay} onChange={(e) => setCfg({ ...cfg, auditPerDay: Number(e.target.value) })} className={`${INPUT} mt-1`} /></label>
+           <label className="font-body text-[12px] font-extrabold text-ink">লেখায় ব্র্যান্ডের নাম<input value={cfg.brandName} onChange={(e) => setCfg({ ...cfg, brandName: e.target.value })} className={`${INPUT} mt-1`} /></label>
++          <label className="font-body text-[12px] font-extrabold text-ink">ব্লগ টেমপ্লেট Key<input value={cfg.defaultBlogTemplateKey} onChange={(e) => setCfg({ ...cfg, defaultBlogTemplateKey: e.target.value })} placeholder="pillar" className={`${INPUT} mt-1`} /></label>
++          <label className="font-body text-[12px] font-extrabold text-ink">ম্যানেজার মডেল (ঐচ্ছিক)<input value={cfg.managerModel} onChange={(e) => setCfg({ ...cfg, managerModel: e.target.value })} placeholder="ডিফল্ট" className={`${INPUT} mt-1`} /></label>
++          <label className="font-body text-[12px] font-extrabold text-ink">রাইটার মডেল (ঐচ্ছিক)<input value={cfg.writerModel} onChange={(e) => setCfg({ ...cfg, writerModel: e.target.value })} placeholder="ডিফল্ট" className={`${INPUT} mt-1`} /></label>
++        </div>
++        <div className="mt-3 border-t border-border-base/60 pt-3">
++          <p className={MICRO}>মেয়াদ, স্পেসিং ও ব্যাকলগ (মালিক ব্যস্ত থাকলে)</p>
++          <div className="mt-2 grid gap-2.5 sm:grid-cols-2">
++            <label className="font-body text-[12px] font-extrabold text-ink">ব্যাকলগ সীমা (সর্বোচ্চ খসড়া)<input type="number" min={1} max={20} value={cfg.ttl.maxDraftBacklog} onChange={(e) => setCfg({ ...cfg, ttl: { ...cfg.ttl, maxDraftBacklog: Number(e.target.value) } })} className={`${INPUT} mt-1`} /></label>
++            <label className="font-body text-[12px] font-extrabold text-ink">প্রকাশ গ্রেস (ঘণ্টা)<input type="number" min={1} max={12} value={cfg.ttl.publishGraceHours} onChange={(e) => setCfg({ ...cfg, ttl: { ...cfg.ttl, publishGraceHours: Number(e.target.value) } })} className={`${INPUT} mt-1`} /></label>
++            <label className="font-body text-[12px] font-extrabold text-ink">দুই পোস্টের বিরতি (মিনিট)<input type="number" min={15} max={720} value={cfg.ttl.minSpacingMinutes} onChange={(e) => setCfg({ ...cfg, ttl: { ...cfg.ttl, minSpacingMinutes: Number(e.target.value) } })} className={`${INPUT} mt-1`} /></label>
++            <label className="font-body text-[12px] font-extrabold text-ink">খসড়া আর্কাইভ (ঘণ্টা)<input type="number" min={6} max={168} value={cfg.ttl.reviewExpireHours} onChange={(e) => setCfg({ ...cfg, ttl: { ...cfg.ttl, reviewExpireHours: Number(e.target.value) } })} className={`${INPUT} mt-1`} /></label>
++          </div>
++        </div>
++        <div className="mt-3 border-t border-border-base/60 pt-3">
++          <p className={MICRO}>প্রফিট ফ্লোর (এর নিচে দামের প্রস্তাব কখনো নয়)</p>
++          <div className="mt-2 grid gap-2.5 sm:grid-cols-2">
++            <label className="font-body text-[12px] font-extrabold text-ink">ন্যূনতম লাভ (৳)<input type="number" min={0} value={cfg.pricingFloor.minMarginTk} onChange={(e) => setCfg({ ...cfg, pricingFloor: { ...cfg.pricingFloor, minMarginTk: Number(e.target.value) } })} className={`${INPUT} mt-1`} /></label>
++            <label className="font-body text-[12px] font-extrabold text-ink">ন্যূনতম মার্জিন (%)<input type="number" min={0} max={80} value={cfg.pricingFloor.minMarginPct} onChange={(e) => setCfg({ ...cfg, pricingFloor: { ...cfg.pricingFloor, minMarginPct: Number(e.target.value) } })} className={`${INPUT} mt-1`} /></label>
++          </div>
+         </div>
+         <label className="mt-2.5 block font-body text-[12px] font-extrabold text-ink">আপনার অতিরিক্ত লেখার নিয়ম (ঐচ্ছিক)
+           <textarea value={cfg.extraRules} onChange={(e) => setCfg({ ...cfg, extraRules: e.target.value })} rows={3} placeholder="যেমন: সবসময় শেষে ক্যাশ অন ডেলিভারির কথা লিখবে" className="mt-1 w-full rounded-[18px] border border-border-base/80 bg-surface-muted/50 p-3 font-body text-[13px] font-medium focus:bg-white" />
+         </label>
+-        <label className="mt-2.5 block font-body text-[12px] font-extrabold text-ink">প্রতিযোগীর সাইট (প্রতি লাইনে একটা, https:// সহ)
++        <label className="mt-2.5 block font-body text-[12px] font-extrabold text-ink">প্রতিযোগীর সাইট (প্রতি লাইনে একটা, শুধু https://)
+           <textarea value={competitors} onChange={(e) => setCompetitors(e.target.value)} rows={3} placeholder="https://example.com" className="mt-1 w-full rounded-[18px] border border-border-base/80 bg-surface-muted/50 p-3 font-body text-[13px] font-medium focus:bg-white" />
+         </label>
+       </div>
+ 
+       <div className={PANEL}>
+         <p className={MICRO}>সংযোগের অবস্থা</p>
+         <div className="mt-2 flex flex-wrap gap-1.5">
+           <Pill tone={overview.keys.length ? 'green' : 'red'}>Gemini Key {overview.keys.length}টি</Pill>
+           <Pill tone={overview.tavilyKeys ? 'green' : 'amber'}>Tavily {overview.tavilyKeys}টি</Pill>
+           <Pill tone={overview.gsc ? 'green' : 'gray'}>{overview.gsc ? 'Search Console যুক্ত' : 'Search Console নেই'}</Pill>
++          {overview.tokenHealth?.map((t) => (
++            <Pill key={t.provider} tone={t.status === 'ok' ? 'green' : t.status === 'expiring' ? 'amber' : t.status === 'expired' ? 'red' : 'gray'}>
++              {t.provider}{t.daysLeft !== null ? ` (${t.daysLeft} দিন)` : t.status === 'missing' ? ' (নেই)' : ''}
++            </Pill>
++          ))}
+         </div>
++        {overview.platforms.threads && (
++          <button type="button" className={`${BTN_SKY} mt-2.5`} onClick={async () => { const r = await refreshThreadsTokenNow(); showToast(r.message); }}>Threads টোকেন নবায়ন করুন</button>
++        )}
+         {!overview.gsc && <p className="mt-2 font-body text-[11.5px] font-medium text-muted">SEO রিপোর্টের জন্য Vercel env-এ GSC_SITE_URL (যেমন sc-domain:vangcur.com) বসান, আর GA4-এর সার্ভিস অ্যাকাউন্ট ইমেইলকে Search Console-এ ব্যবহারকারী করুন।</p>}
+       </div>
+ 
+       <button type="button" className={`${BTN} w-full`} disabled={busy} onClick={save}>{busy ? 'সেভ হচ্ছে…' : 'সেটিংস সেভ করুন'}</button>
+     </div>
+   );
+ }
+diff --git a/DATABASE_HANDOFF.md b/DATABASE_HANDOFF.md
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/DATABASE_HANDOFF.md
+@@ -0,0 +1,110 @@
++# Database Handoff Spec — AI Staff, Panda & Business Intelligence
++
++> এই ফাইলটি আপনার **Database Agent**-কে দিন। সব নতুন টেবিল অবশ্যই RLS চালু রাখবে,
++> কোনো public policy থাকবে না, এবং `anon` ও `authenticated`-এর সব গ্রান্ট `REVOKE`
++> করা থাকবে (শুধু `service_role` পড়তে/লিখতে পারবে — ঠিক `order_risk` টেবিলের মতো)।
++> **এই SQL-গুলো চালানোর আগেও বর্তমান অ্যাপ ক্র্যাশ করবে না (কোডে graceful fallback আছে)।**
++
++## ১. `public.ai_staff_locks` (ক্রন + ম্যানুয়াল ক্লিক সংঘর্ষ ঠেকাতে)
++```sql
++create table if not exists public.ai_staff_locks (
++  key text primary key,
++  owner text not null,
++  locked_until timestamptz not null,
++  created_at timestamptz not null default now()
++);
++alter table public.ai_staff_locks enable row level security;
++revoke all on table public.ai_staff_locks from anon, authenticated;
++```
++
++## ২. `public.ai_staff_tokens` (Threads ৬০-দিন টোকেন অটো-রিফ্রেশ)
++```sql
++create table if not exists public.ai_staff_tokens (
++  provider text primary key,
++  access_token text not null,
++  expires_at timestamptz,
++  last_error text,
++  updated_at timestamptz not null default now()
++);
++alter table public.ai_staff_tokens enable row level security;
++revoke all on table public.ai_staff_tokens from anon, authenticated;
++```
++
++## ৩. `public.admin_login_events` + `public.admin_login_stats()` (পান্ডার লগইন রিপোর্ট)
++```sql
++create table if not exists public.admin_login_events (
++  id bigserial primary key,
++  email text not null,
++  ip text,
++  location text,
++  user_agent text,
++  created_at timestamptz not null default now()
++);
++create index if not exists idx_admin_login_events_created on public.admin_login_events (created_at desc);
++alter table public.admin_login_events enable row level security;
++revoke all on table public.admin_login_events from anon, authenticated;
++
++create or replace function public.admin_login_stats(p_since timestamptz)
++returns jsonb
++language sql
++security definer
++set search_path = public, auth
++as $$
++  select jsonb_build_object(
++    'customerLogins', (select count(*) from auth.users where last_sign_in_at >= p_since),
++    'newSignups', (select count(*) from auth.users where created_at >= p_since),
++    'adminLogins', (select count(*) from public.admin_login_events where created_at >= p_since)
++  );
++$$;
++revoke all on function public.admin_login_stats(timestamptz) from public, anon, authenticated;
++grant execute on function public.admin_login_stats(timestamptz) to service_role;
++```
++
++## ৪. `public.ai_staff_posts` স্ট্যাটাস constraint যাচাই
++আগে যদি `ai_staff_posts.status`-এ কোনো CHECK constraint থেকে থাকে, সেখানে নতুন ৪টি মান যোগ করুন:
++- `expired`, `archived`, `missed`, `needs_attention`
++(বিদ্যমান মানগুলো অক্ষত রেখে: `planned`, `needs_image`, `review`, `approved`, `publishing`, `published`, `failed`, `rejected`।)
++
++## ৫. ঐচ্ছিক (Batch 4: প্রাইস/সাপ্লায়ার হিস্ট্রি ও অ্যাড খরচ)
++```sql
++create table if not exists public.supplier_price_history (
++  id bigserial primary key,
++  uddoog_product_id text not null,
++  base_price numeric,
++  selling_price numeric,
++  recorded_at timestamptz not null default now()
++);
++create index if not exists idx_supplier_price_hist on public.supplier_price_history (uddoog_product_id, recorded_at desc);
++alter table public.supplier_price_history enable row level security;
++revoke all on table public.supplier_price_history from anon, authenticated;
++
++create table if not exists public.ad_spend_daily (
++  day date primary key,
++  amount_bdt numeric not null default 0,
++  note text,
++  updated_at timestamptz not null default now()
++);
++alter table public.ad_spend_daily enable row level security;
++revoke all on table public.ad_spend_daily from anon, authenticated;
++```
++
++## ৬. Vercel Environment Variables (Mehediadmin)
++- আবশ্যক (পোস্টিং চালু করতে): `META_PAGE_ID`, `META_PAGE_ACCESS_TOKEN`, `META_IG_USER_ID`, `THREADS_USER_ID`, `THREADS_ACCESS_TOKEN`
++- ঐচ্ছিক (SEO রিপোর্ট): `GSC_SITE_URL` (`sc-domain:vangcur.com`) — GA4-এর `GOOGLE_SERVICE_ACCOUNT_KEY` বা `EMAIL`+`PRIVATE_KEY` দুটোই এখন কাজ করে।
++- ঐচ্ছিক (রিসার্চ ও অডিট): `GEMINI_API_KEY` (`_2.._6`), `TAVILY_API_KEY` (`_2.._6`), `GROQ_API_KEY` (`_2.._6`), `CEREBRAS_API_KEY`
++- বাইরের ফ্রি মনিটর: UptimeRobot বা BetterStack-এ অ্যাডমিন লগইন URL + Vangcur হোমপেজ দিয়ে Telegram এলার্ট সেট করুন (সার্ভার পুরো বন্ধ হলে ভেতরের পান্ডা নিজে জাগতে পারে না)।
++
++## ৭. `pg_cron` নোট
++- `app/api/cron/staff` প্রতি ৫ মিনিটে POST করে (Bearer = `uddoog_ai_secret.value`)।
++- নতুন `admin_login_events`-এ ৯০ দিনের বেশি পুরনো সারি মাসে একবার ডিলিট করার ক্লিনআপ জব রাখা ভালো।
++
++## ৮. যাচাই কুয়েরি
++```sql
++-- RLS ও পারমিশন ঠিক আছে কিনা দেখুন:
++select tablename, rowsecurity from pg_tables
++where schemaname = 'public' and tablename in ('ai_staff_locks', 'ai_staff_tokens', 'admin_login_events', 'supplier_price_history', 'ad_spend_daily');
++```
