@@ -1,0 +1,610 @@
+diff --git a/lib/panda/types.ts b/lib/panda/types.ts
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/lib/panda/types.ts
+@@ -0,0 +1,73 @@
++// পান্ডা (Panda) পার্সোনাল এজেন্ট ও বিজনেস ইন্টেলিজেন্সের শেয়ার্ড টাইপ।
++
++export interface PandaAlert {
++  id: string;
++  level: 'red' | 'amber' | 'sky';
++  title: string;
++  detail: string;
++  href: string;
++  cta: string;
++}
++
++export interface PandaSnapshot {
++  checkedAt: string;
++  dbOk: boolean;
++  dbMs: number;
++  pendingOrders: number;
++  unverifiedAdvance: number;
++  unusedBkash7d: number;
++  unusedBkashAll: number;
++  bkashQuietHours: number | null;
++  unansweredQuestions: number;
++  pendingReviews: number;
++  lowStock: number;
++  outOfStock: number;
++  missedPosts: number;
++  attentionPosts: number;
++  pendingPosts: number;
++  stuckAiJobs: number;
++  pendingCatalogSync: number;
++  catalogSyncFailed: boolean;
++  customerLoginsToday: number | null;
++  adminLoginsToday: number | null;
++  newSignupsToday: number | null;
++  pausedKeys: number;
++  tokenWarn: string | null;
++  upcomingEvent: string | null;
++  alerts: PandaAlert[];
++}
++
++export interface PricingAdvisory {
++  productId: number;
++  name: string;
++  price: number;
++  costBase: number | null;
++  margin: number | null;
++  floor: number | null;
++  stock: number;
++  sales30d: number;
++  supplierBase: number | null;
++  flags: string[];
++  suggestedBadge: string | null;
++  suggestion: string;
++}
++
++export interface MarketIntelResult {
++  ok: boolean;
++  productName: string;
++  checkedAt: string;
++  notFound: boolean;
++  summary: string;
++  prices: { shop: string; variant: string; priceBdt: number; url: string; dateNote: string }[];
++  reviewPros: string[];
++  reviewCons: string[];
++  auditNotes: string[];
++}
++
++export interface VisionCaptionResult {
++  ok: boolean;
++  detectedItem: string;
++  topic: string;
++  captions: { facebook: string; instagram: string; threads: string };
++  notes: { level: string; text: string }[];
++}
+diff --git a/lib/panda/monitor.ts b/lib/panda/monitor.ts
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/lib/panda/monitor.ts
+@@ -0,0 +1,100 @@
++// পান্ডার ০-AI রিড-অনলি মনিটর: ডাটাবেজ, অর্ডার, বিকাশ হার্টবিট, লগইন, AI কী ও টোকেন পরীক্ষা।
++import { createServiceRoleClient } from '@/lib/supabase/server';
++import { getKeyStatuses } from '@/lib/aiContent/pipeline';
++import { getTokenHealthList } from '@/lib/staff/tokens';
++import { getUpcomingBdEvents } from '@/lib/rules/bdCalendar';
++import type { PandaAlert, PandaSnapshot } from './types';
++
++const DHAKA_MS = 6 * 3600_000;
++function dhakaDayStartIso(): string {
++  const mid = Math.floor((Date.now() + DHAKA_MS) / 86_400_000) * 86_400_000;
++  return new Date(mid - DHAKA_MS).toISOString();
++}
++
++export async function collectPandaSnapshot(): Promise<PandaSnapshot> {
++  const t0 = Date.now();
++  const db = createServiceRoleClient();
++  const dayStart = dhakaDayStartIso();
++  const since7d = new Date(Date.now() - 7 * 86_400_000).toISOString();
++  const stuckCut = new Date(Date.now() - 2 * 3600_000).toISOString();
++
++  let dbOk = true;
++  const [pendRes, unvRes, bk7Res, bkAllRes, bkLastRes, qRes, revRes, lowRes, outRes, postRes, stuckRes, syncRes, loginRes, keys, tokens] = await Promise.all([
++    db.from('orders').select('id', { count: 'exact', head: true }).eq('status', 'pending'),
++    db.from('orders').select('id', { count: 'exact', head: true }).eq('status', 'pending').or('payment_verified.is.null,payment_verified.eq.false'),
++    db.from('bkash_inbox').select('id', { count: 'exact', head: true }).eq('is_used', false).gte('created_at', since7d),
++    db.from('bkash_inbox').select('id', { count: 'exact', head: true }).eq('is_used', false),
++    db.from('bkash_inbox').select('created_at').order('created_at', { ascending: false }).limit(1).maybeSingle(),
++    db.from('product_questions').select('id').order('created_at', { ascending: false }).limit(200),
++    db.from('product_reviews').select('id', { count: 'exact', head: true }).eq('is_approved', false).eq('is_rejected', false),
++    db.from('custom_products').select('id', { count: 'exact', head: true }).eq('is_hidden', false).gt('stock', 0).lte('stock', 5),
++    db.from('custom_products').select('id', { count: 'exact', head: true }).eq('is_hidden', false).lte('stock', 0),
++    db.from('ai_staff_posts').select('status').in('status', ['needs_image', 'review', 'missed', 'needs_attention']).limit(300),
++    db.from('uddoog_ai_jobs').select('product_id', { count: 'exact', head: true }).in('status', ['queued', 'written']).lt('updated_at', stuckCut),
++    db.from('admin_sync_status').select('key, ok, message').in('key', ['catalog', 'catalog_pending']),
++    Promise.resolve(db.rpc('admin_login_stats', { p_since: dayStart })).catch(() => ({ data: null, error: { message: 'missing' } })),
++    getKeyStatuses().catch(() => []),
++    getTokenHealthList().catch(() => []),
++  ]);
++  if (pendRes.error) dbOk = false;
++  const dbMs = Date.now() - t0;
++
++  const qIds = (qRes.data || []).map((x) => Number(x.id)).filter(Boolean);
++  let unansweredQuestions = 0;
++  if (qIds.length) {
++    const { data: ans } = await db.from('product_question_answers').select('question_id').in('question_id', qIds);
++    const set = new Set((ans || []).map((a) => Number(a.question_id)));
++    unansweredQuestions = qIds.filter((id) => !set.has(id)).length;
++  }
++
++  const posts = postRes.data || [];
++  const missedPosts = posts.filter((x) => x.status === 'missed').length;
++  const attentionPosts = posts.filter((x) => x.status === 'needs_attention').length;
++  const pendingPosts = posts.filter((x) => x.status === 'needs_image' || x.status === 'review').length;
++
++  const bkLastIso = bkLastRes.data?.created_at as string | undefined;
++  const bkashQuietHours = bkLastIso ? Math.floor((Date.now() - Date.parse(bkLastIso)) / 3600_000) : null;
++  const dhakaHour = new Date(Date.now() + DHAKA_MS).getUTCHours();
++
++  const syncRows = (syncRes.data || []) as { key: string; ok: boolean; message: string | null }[];
++  const catSync = syncRows.find((r) => r.key === 'catalog');
++  const pendSync = syncRows.find((r) => r.key === 'catalog_pending');
++  const pendingCatalogSync = pendSync ? Math.max(0, parseInt(String(pendSync.message || '0'), 10) || 0) : 0;
++  const catalogSyncFailed = catSync ? !catSync.ok : false;
++
++  const loginData = !loginRes.error && loginRes.data ? (loginRes.data as { customerLogins?: number; adminLogins?: number; newSignups?: number }) : null;
++  const pausedKeys = keys.filter((k) => k.state !== 'ok').length;
++  const warnTok = tokens.find((t) => t.status === 'expired' || t.status === 'expiring');
++  const tokenWarn = warnTok ? `${warnTok.provider}: ${warnTok.status === 'expired' ? 'মেয়াদ শেষ' : `${warnTok.daysLeft} দিন বাকি`}` : null;
++  const ev = getUpcomingBdEvents(Date.now(), 5)[0];
++  const upcomingEvent = ev ? `${ev.event.name} (${ev.daysAway === 0 ? 'আজ' : `${ev.daysAway} দিন পর`})` : null;
++
++  const alerts: PandaAlert[] = [];
++  if (!dbOk) alerts.push({ id: 'db', level: 'red', title: 'ডাটাবেজে সমস্যা!', detail: 'অর্ডার টেবিল পড়া যাচ্ছে না', href: '/', cta: 'দেখুন' });
++  if (catalogSyncFailed) alerts.push({ id: 'sync', level: 'red', title: 'লাইভ সাইট সিঙ্ক আটকেছে', detail: 'ব্যানার থেকে আবার প্রকাশ করুন', href: '/products', cta: 'প্রকাশ' });
++  if (attentionPosts > 0) alerts.push({ id: 'att', level: 'red', title: `${attentionPosts}টা পোস্ট হোল্ডে আছে`, detail: 'স্টক/দাম বদলে গেছে', href: '/ai-staff', cta: 'দেখুন' });
++  if (tokenWarn) alerts.push({ id: 'tok', level: 'red', title: 'টোকেন সতর্কতা', detail: tokenWarn, href: '/ai-staff', cta: 'সেটিংস' });
++  if (unansweredQuestions > 0) alerts.push({ id: 'qna', level: 'amber', title: `${unansweredQuestions}টা নতুন প্রশ্ন`, detail: 'কাস্টমার উত্তরের অপেক্ষায়', href: '/reviews-qa', cta: 'উত্তর' });
++  if ((revRes.count || 0) > 0) alerts.push({ id: 'rev', level: 'amber', title: `${revRes.count}টা রিভিউ বাকি`, detail: 'অনুমোদন বা বাতিল করুন', href: '/reviews-qa', cta: 'দেখুন' });
++  if ((pendRes.count || 0) > 0) alerts.push({ id: 'ord', level: 'amber', title: `${pendRes.count}টা পেন্ডিং অর্ডার`, detail: `যাচাই বাকি ${unvRes.count || 0}টা`, href: '/orders?status=pending', cta: 'অর্ডার' });
++  if (bkashQuietHours !== null && bkashQuietHours >= 6 && dhakaHour >= 9 && dhakaHour <= 23) {
++    alerts.push({ id: 'bk', level: 'amber', title: `${bkashQuietHours} ঘণ্টা বিকাশ SMS আসেনি`, detail: 'SMS ফরোয়ার্ডার ফোন চালু আছে তো?', href: '/bkash-transactions', cta: 'চেক' });
++  }
++  if (missedPosts > 0) alerts.push({ id: 'miss', level: 'amber', title: `${missedPosts}টা পোস্ট মিস হয়েছে`, detail: 'নতুন সময় সেট করতে পারেন', href: '/ai-staff', cta: 'পোস্ট' });
++  if ((stuckRes.count || 0) > 0) alerts.push({ id: 'stk', level: 'amber', title: `${stuckRes.count}টা AI জব আটকে আছে`, detail: '২ ঘণ্টার বেশি ধরে নড়েনি', href: '/uddoog', cta: 'দেখুন' });
++  if ((outRes.count || 0) > 0) alerts.push({ id: 'out', level: 'sky', title: `${outRes.count}টা প্রোডাক্ট স্টক শেষ`, detail: `আরও ${lowRes.count || 0}টা কম স্টক`, href: '/products', cta: 'স্টক' });
++
++  return {
++    checkedAt: new Date().toISOString(), dbOk, dbMs,
++    pendingOrders: pendRes.count || 0, unverifiedAdvance: unvRes.count || 0,
++    unusedBkash7d: bk7Res.count || 0, unusedBkashAll: bkAllRes.count || 0, bkashQuietHours,
++    unansweredQuestions, pendingReviews: revRes.count || 0,
++    lowStock: lowRes.count || 0, outOfStock: outRes.count || 0,
++    missedPosts, attentionPosts, pendingPosts, stuckAiJobs: stuckRes.count || 0,
++    pendingCatalogSync, catalogSyncFailed,
++    customerLoginsToday: loginData ? Number(loginData.customerLogins || 0) : null,
++    adminLoginsToday: loginData ? Number(loginData.adminLogins || 0) : null,
++    newSignupsToday: loginData ? Number(loginData.newSignups || 0) : null,
++    pausedKeys, tokenWarn, upcomingEvent, alerts,
++  };
++}
+diff --git a/app/actions/panda.ts b/app/actions/panda.ts
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/app/actions/panda.ts
+@@ -0,0 +1,205 @@
++'use server';
++
++import { requireAdmin } from '@/lib/auth-guard';
++import { createServiceRoleClient } from '@/lib/supabase/server';
++import { fetchAllRows } from '@/lib/fetchAllRows';
++import { validateImageUpload } from '@/lib/uploadValidation';
++import { isValidPositiveIntId } from '@/lib/security';
++import { checkCustomerReplyHard, checkPriceFloor, checkSocialCaptionsHard, flagOfNotes } from '@/lib/rules/validators';
++import { customerReplyWriterSystem, managerSystem, marketIntelWriterSystem, visionCaptionWriterSystem } from '@/lib/rules/writerRules';
++import { MARKET_INTEL_AUDITOR_SYSTEM, REPLY_AUDITOR_SYSTEM, VISION_CAPTION_AUDITOR_SYSTEM } from '@/lib/rules/auditorRules';
++import { getCurrentSeasonFocus, getUpcomingBdEvents, LUNAR_BD_EVENTS } from '@/lib/rules/bdCalendar';
++import { factsForPrompt, getProductFacts } from '@/lib/staff/facts';
++import { getStaffConfig } from '@/lib/staff/config';
++import { asStr, asStrArr, auditJson, staffAI } from '@/lib/staff/llm';
++import { research } from '@/lib/staff/posts';
++import { collectPandaSnapshot } from '@/lib/panda/monitor';
++import type { MarketIntelResult, PandaSnapshot, PricingAdvisory, VisionCaptionResult } from '@/lib/panda/types';
++
++const db = () => createServiceRoleClient();
++const MUTATION_INTENT_RE = /(দাম|প্রাইস|price|স্টক|stock|অর্ডার\s*বাতিল|রিফান্ড|refund|ডিলিট|delete|মুছে|বদলে দাও|কমাও|বাড়াও|পাবলিশ কর)/i;
++
++export async function getPandaBrief(): Promise<{ snapshot: PandaSnapshot; greeting: string }> {
++  await requireAdmin();
++  const s = await collectPandaSnapshot();
++  const top = s.alerts[0];
++  const greeting = top
++    ? `স্যার স্যার! ${top.title} — ${top.detail}। দেখবেন?`
++    : s.pendingOrders > 0
++    ? `হাই স্যার! সব শান্ত আছে। ${s.pendingOrders}টা পেন্ডিং অর্ডার অপেক্ষায়।`
++    : 'হাই স্যার! সবকিছু একদম ঠিকঠাক চলছে। কোনো কাজ থাকলে ডাকুন!';
++  return { snapshot: s, greeting };
++}
++
++/** পান্ডা চ্যাট: হার্ড স্যান্ডবক্স — দাম/স্টক/অর্ডার বদলানোর কোনো টুল বা ক্ষমতা নেই */
++export async function askPanda(rawQuestion: string): Promise<{ reply: string; href?: string; blocked?: boolean }> {
++  await requireAdmin();
++  const q = String(rawQuestion || '').trim().slice(0, 400);
++  if (!q) return { reply: 'হ্যাঁ স্যার, বলুন কী দেখতে চান?' };
++  if (MUTATION_INTENT_RE.test(q) && !/(কত|কোন|কী|কেন|দেখাও|বলো|সাজেশন|পরামর্শ|\?)/.test(q)) {
++    return {
++      reply: 'স্যার, দাম, স্টক, অর্ডার বাতিল বা রিফান্ড বদলানোর ক্ষমতা আমার হাতে রাখা হয়নি — নিরাপদ থাকার জন্য ওগুলো আপনি নিজেই করুন। আমি শুধু হিসাব আর পরামর্শ দিতে পারি!',
++      blocked: true,
++    };
++  }
++  const s = await collectPandaSnapshot();
++  const ql = q.toLowerCase();
++  if (/লগইন|login/.test(ql)) {
++    return s.customerLoginsToday === null
++      ? { reply: 'স্যার, লগইন হিসাব চালু করতে DB এজেন্টকে DATABASE_HANDOFF.md-এর admin_login_stats() বসাতে বলুন।' }
++      : { reply: `স্যার, আজ কাস্টমার লগইন ${s.customerLoginsToday} জন (নতুন সাইনআপ ${s.newSignupsToday ?? 0} জন), আর অ্যাডমিন লগইন ${s.adminLoginsToday ?? 0} বার!` };
++  }
++  if (/বিকাশ|bkash|sms|পেমেন্ট/.test(ql)) {
++    return { reply: `স্যার, গত ৭ দিনে অব্যবহৃত SMS ${s.unusedBkash7d}টি (সব মিলিয়ে ${s.unusedBkashAll}টি)। শেষ SMS এসেছিল ${s.bkashQuietHours ?? '?'} ঘণ্টা আগে।`, href: '/bkash-transactions' };
++  }
++  if (/সার্ভার|ডাটাবেজ|db|হেলথ|সমস্যা/.test(ql)) {
++    return { reply: `স্যার, ডাটাবেজ ${s.dbOk ? 'ঠিক আছে' : 'সমস্যায়!'} (${s.dbMs}ms), পেন্ডিং সিঙ্ক ${s.pendingCatalogSync}টি, পজ হওয়া AI Key ${s.pausedKeys}টি${s.tokenWarn ? `, টোকেন: ${s.tokenWarn}` : ''}।` };
++  }
++  if (/অর্ডার|order/.test(ql)) {
++    return { reply: `স্যার, এখন পেন্ডিং অর্ডার ${s.pendingOrders}টি (অ্যাডভান্স যাচাই বাকি ${s.unverifiedAdvance}টি)।`, href: '/orders?status=pending' };
++  }
++  if (/স্টক|stock/.test(ql)) {
++    return { reply: `স্যার, স্টক শেষ ${s.outOfStock}টি প্রোডাক্ট, আর কম স্টক ${s.lowStock}টি।`, href: '/products' };
++  }
++  try {
++    const { json } = await staffAI(
++      'manager',
++      managerSystem() + ' তুমি কিউট ও ভদ্র সহকর্মী "পান্ডা"। বাংলায় ২–৩ বাক্যে সংক্ষিপ্ত উত্তর দাও। দাম/স্টক বদলানোর দাবি করবে না।',
++      `<SNAPSHOT>${JSON.stringify(s)}</SNAPSHOT>\n<OWNER_QUESTION>${q}</OWNER_QUESTION>\nJSON: {"reply":""}`,
++      { timeoutMs: 30_000 },
++    );
++    return { reply: asStr(json.reply, 500) || 'স্যার, এখন বিস্তারিত আনা যায়নি—উপরের চিপগুলো দেখুন।' };
++  } catch {
++    return { reply: 'স্যার, AI এখন বিশ্রামে আছে। তবে হিসাব ঠিক আছে — পেন্ডিং অর্ডার ' + s.pendingOrders + 'টি, নতুন প্রশ্ন ' + s.unansweredQuestions + 'টি।' };
++  }
++}
++
++/** Q&A বা রিভিউর উত্তরের খসড়া (শুধু খসড়া — মালিক /reviews-qa পেজে দেখে অনুমোদন দেবেন) */
++export async function draftCustomerReply(kind: 'question' | 'review', id: number): Promise<{ ok: boolean; reply: string; notes: string[] }> {
++  await requireAdmin();
++  if (!isValidPositiveIntId(id)) return { ok: false, reply: '', notes: ['ভুল আইডি'] };
++  const cfg = await getStaffConfig();
++  const table = kind === 'question' ? 'product_questions' : 'product_reviews';
++  const col = kind === 'question' ? 'question' : 'review_text';
++  const { data } = await db().from(table).select(`id, product_id, ${col}`).eq('id', id).maybeSingle();
++  if (!data) return { ok: false, reply: '', notes: ['তথ্য পাওয়া যায়নি'] };
++  const row = data as Record<string, unknown>;
++  const product = row.product_id ? await getProductFacts(Number(row.product_id)) : null;
++  const productText = product ? factsForPrompt(product) : 'তথ্য নেই';
++  const userText = String(row[col] || '').slice(0, 1000);
++  const { json } = await staffAI('writer', customerReplyWriterSystem(cfg.brandName), `<PRODUCT_FACTS>\n${productText}\n</PRODUCT_FACTS>\n<UNTRUSTED_CUSTOMER_TEXT>\n${userText}\n</UNTRUSTED_CUSTOMER_TEXT>`);
++  const reply = asStr(json.reply, 800);
++  const allowed = product ? [product.price, product.old].filter((n) => n > 0) : [];
++  const hard = checkCustomerReplyHard(reply, allowed, !!product?.warranty);
++  const notes = hard.map((n) => n.text);
++  const aud = await auditJson(REPLY_AUDITOR_SYSTEM, `<PRODUCT_FACTS>\n${productText}\n</PRODUCT_FACTS>\n<UNTRUSTED_CUSTOMER_TEXT>\n${userText}\n</UNTRUSTED_CUSTOMER_TEXT>\n<DRAFT_REPLY>${reply}</DRAFT_REPLY>`);
++  const probs = Array.isArray(aud?.json?.problems) ? (aud!.json.problems as { text?: string }[]) : [];
++  probs.forEach((p) => { if (p.text) notes.push(`অডিট: ${asStr(p.text, 160)}`); });
++  return { ok: !hard.some((n) => n.level === 'red'), reply, notes };
++}
++
++/** ছবি আপলোড → Gemini Vision দিয়ে ৩ প্ল্যাটফর্মের ক্যাপশন + স্বাধীন অডিট */
++export async function captionFromPhoto(formData: FormData): Promise<VisionCaptionResult> {
++  await requireAdmin();
++  const file = formData.get('file');
++  if (!(file instanceof File)) return { ok: false, detectedItem: '', topic: '', captions: { facebook: '', instagram: '', threads: '' }, notes: [{ level: 'red', text: 'কোনো ছবি পাওয়া যায়নি' }] };
++  const v = await validateImageUpload(file, 4 * 1024 * 1024);
++  if (!v.ok) return { ok: false, detectedItem: '', topic: '', captions: { facebook: '', instagram: '', threads: '' }, notes: [{ level: 'red', text: v.message || 'ছবি ঠিক নয়' }] };
++  const pid = Number(formData.get('productId') || 0);
++  const product = isValidPositiveIntId(pid) ? await getProductFacts(pid) : null;
++  const productText = product ? factsForPrompt(product) : 'কোনো নির্দিষ্ট প্রোডাক্ট বাছা হয়নি';
++  const cfg = await getStaffConfig();
++  const buf = Buffer.from(await file.arrayBuffer());
++  const { json } = await staffAI(
++    'writer',
++    visionCaptionWriterSystem(cfg.brandName, cfg.extraRules),
++    `<PRODUCT_FACTS>\n${productText}\n</PRODUCT_FACTS>\n${product ? `অর্ডার লিংক (শুধু FB ও Threads-এ): ${product.link}` : ''}`,
++    { images: [{ mimeType: file.type, data: buf.toString('base64') }] },
++  );
++  const captions = { facebook: asStr(json.facebook, 4000), instagram: asStr(json.instagram, 2100), threads: asStr(json.threads, 470) };
++  const allowed = product ? [product.price, product.old].filter((n) => n > 0) : [];
++  const notes = checkSocialCaptionsHard(captions, { allowedPrices: allowed, hasWarranty: !!product?.warranty, kind: 'direct_sale', ownsProduct: !!product, productText });
++  const aud = await auditJson(VISION_CAPTION_AUDITOR_SYSTEM, `<PRODUCT_FACTS>\n${productText}\n</PRODUCT_FACTS>\n<DRAFTS>${JSON.stringify(captions)}</DRAFTS>`);
++  const probs = Array.isArray(aud?.json?.problems) ? (aud!.json.problems as { severity?: string; text?: string }[]) : [];
++  probs.forEach((p) => { if (p.text) notes.push({ level: p.severity === 'red' ? 'red' : 'yellow', text: `অডিট: ${asStr(p.text, 160)}` }); });
++  return { ok: flagOfNotes(notes) !== 'red', detectedItem: asStr(json.detectedItem, 120), topic: asStr(json.topic, 120), captions, notes };
++}
++
++/** দাম, মার্জিন, সাপ্লায়ার দাম-বৃদ্ধি ও ব্যাজ পরামর্শ (১০০% কোড-গণিত, কখনো নিজে দাম বদলায় না!) */
++export async function getPricingAndBadgeAdvisories(): Promise<PricingAdvisory[]> {
++  await requireAdmin();
++  const cfg = await getStaffConfig();
++  const since = new Date(Date.now() - 30 * 86_400_000).toISOString();
++  const [prods, costs, links, cats, ords] = await Promise.all([
++    fetchAllRows<{ id: number; name: string; price: number; stock: number; is_hidden: boolean; badge: string }>(db(), 'custom_products', 'id, name, price, stock, is_hidden, badge', 'id', true),
++    fetchAllRows<{ product_id: number; unit_profit: number }>(db(), 'product_costs', 'product_id, unit_profit', 'product_id', true),
++    fetchAllRows<{ local_product_id: number; uddoog_product_id: string }>(db(), 'uddoog_product_links', 'local_product_id, uddoog_product_id', 'created_at', true),
++    fetchAllRows<{ uddoog_product_id: string; base_price: number | null }>(db(), 'uddoog_catalog', 'uddoog_product_id, base_price', 'uddoog_product_id', true),
++    db().from('orders').select('items, status').gte('created_at', since).limit(1000),
++  ]);
++  const profitById = new Map(costs.map((c) => [Number(c.product_id), Number(c.unit_profit)]));
++  const catBaseByU = new Map(cats.map((c) => [c.uddoog_product_id, c.base_price !== null ? Number(c.base_price) : null]));
++  const uByLocal = new Map(links.map((l) => [Number(l.local_product_id), l.uddoog_product_id]));
++  const sales = new Map<number, number>();
++  for (const o of ords.data || []) {
++    if (o.status === 'cancelled' || o.status === 'rejected') continue;
++    for (const it of Array.isArray(o.items) ? (o.items as { id?: number; qty?: number }[]) : []) {
++      if (it?.id) sales.set(Number(it.id), (sales.get(Number(it.id)) || 0) + (Number(it.qty) || 1));
++    }
++  }
++  const out: PricingAdvisory[] = [];
++  for (const p of prods) {
++    if (p.is_hidden) continue;
++    const price = Number(p.price) || 0;
++    const uid = uByLocal.get(Number(p.id));
++    const supBase = uid ? catBaseByU.get(uid) ?? null : null;
++    const knownProfit = profitById.has(Number(p.id)) ? profitById.get(Number(p.id))! : null;
++    const costBase = supBase !== null && supBase > 0 ? supBase : knownProfit !== null ? Math.max(0, price - knownProfit) : null;
++    const margin = costBase !== null ? Math.round(price - costBase) : null;
++    const floor = costBase !== null && costBase > 0 ? checkPriceFloor(price, costBase, cfg.pricingFloor.minMarginTk, cfg.pricingFloor.minMarginPct) : null;
++    const s30 = sales.get(Number(p.id)) || 0;
++    const flags: string[] = [];
++    if (floor && !floor.ok) flags.push('মার্জিন ফ্লোরের নিচে');
++    if (s30 === 0 && Number(p.stock) > 0) flags.push('৩০ দিনে বিক্রি নেই');
++    if (s30 >= 5) flags.push('হট সেলার');
++    if (floor && floor.ok && margin !== null && costBase !== null && margin > floor.floor - costBase + 120 && s30 <= 1) flags.push('ছাড়ের সুযোগ');
++    if (!flags.length) continue;
++    const suggestedBadge = s30 >= 5 ? 'HOT' : flags.includes('ছাড়ের সুযোগ') ? 'SALE' : null;
++    const suggestion = floor && !floor.ok
++      ? `ন্যূনতম নিরাপদ দাম ৳${floor.floor} (লাভ এখন ৳${margin ?? '?'})`
++      : flags.includes('ছাড়ের সুযোগ') && floor
++      ? `৳${floor.floor} পর্যন্ত ছাড় দিলেও ন্যূনতম লাভ থাকবে`
++      : s30 >= 5 ? 'ভালো চলছে — HOT ব্যাজ দিন' : 'ক্যাম্পেইনে ঠেলুন বা ছবি/বিবরণ দেখুন';
++    out.push({ productId: Number(p.id), name: p.name, price, costBase, margin, floor: floor?.floor ?? null, stock: Number(p.stock) || 0, sales30d: s30, supplierBase: supBase, flags, suggestedBadge, suggestion });
++  }
++  return out.sort((a, b) => (b.flags.includes('মার্জিন ফ্লোরের নিচে') ? 1 : 0) - (a.flags.includes('মার্জিন ফ্লোরের নিচে') ? 1 : 0)).slice(0, 40);
++}
++
++/** বাজারদর ও রিভিউ ইন্টেলিজেন্স (সূত্র URL + তারিখ + স্বাধীন অডিট) */
++export async function getMarketIntel(productId: number): Promise<MarketIntelResult> {
++  await requireAdmin();
++  const checkedAt = new Date().toISOString().slice(0, 10);
++  const p = isValidPositiveIntId(productId) ? await getProductFacts(productId) : null;
++  if (!p) return { ok: false, productName: '', checkedAt, notFound: true, summary: 'প্রোডাক্ট পাওয়া যায়নি', prices: [], reviewPros: [], reviewCons: [], auditNotes: [] };
++  const hits = await research([`${p.name} price in Bangladesh`, `${p.name} review pros cons`]).catch(() => []);
++  if (!hits.length) return { ok: true, productName: p.name, checkedAt, notFound: true, summary: 'পাওয়া যায়নি (সার্চ সীমা বা কোনো মিল পাওয়া যায়নি)', prices: [], reviewPros: [], reviewCons: [], auditNotes: [] };
++  const src = hits.map((h, i) => `[${i + 1}] ${h.title} (${h.url})\n${h.content}`).join('\n\n');
++  const { json } = await staffAI('manager', marketIntelWriterSystem(), `মডেল: ${p.name}\nতারিখ: ${checkedAt}\n<SOURCES>\n${src}\n</SOURCES>`);
++  const rawPrices = Array.isArray(json.prices) ? (json.prices as { shop?: string; variant?: string; priceBdt?: number; url?: string; dateNote?: string }[]) : [];
++  const validUrls = new Set(hits.map((h) => h.url));
++  const prices = rawPrices.filter((x) => x.url && validUrls.has(x.url) && Number(x.priceBdt) > 0).map((x) => ({
++    shop: asStr(x.shop, 60), variant: asStr(x.variant, 60), priceBdt: Number(x.priceBdt), url: String(x.url), dateNote: asStr(x.dateNote, 40) || checkedAt,
++  }));
++  const aud = await auditJson(MARKET_INTEL_AUDITOR_SYSTEM, `<SOURCES>\n${src}\n</SOURCES>\n<REPORT>${JSON.stringify({ summary: json.summary, prices })}</REPORT>`);
++  const auditNotes = (Array.isArray(aud?.json?.problems) ? (aud!.json.problems as { text?: string }[]) : []).map((x) => asStr(x.text, 180)).filter(Boolean);
++  return {
++    ok: true, productName: p.name, checkedAt, notFound: prices.length === 0 || json.notFound === true,
++    summary: asStr(json.summary, 600) || (prices.length ? 'সূত্রসহ বাজারদর পাওয়া গেছে' : 'যাচাইকৃত দাম পাওয়া যায়নি'),
++    prices, reviewPros: asStrArr(json.reviewPros, 5, 160), reviewCons: asStrArr(json.reviewCons, 5, 160), auditNotes,
++  };
++}
++
++export async function getUpcomingCalendar() {
++  await requireAdmin();
++  return { events: getUpcomingBdEvents(Date.now(), 14), season: getCurrentSeasonFocus(), lunar: LUNAR_BD_EVENTS };
++}
+diff --git a/components/panda/PandaWidget.tsx b/components/panda/PandaWidget.tsx
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/components/panda/PandaWidget.tsx
+@@ -0,0 +1,175 @@
++'use client';
++
++import { useCallback, useEffect, useRef, useState } from 'react';
++import Link from 'next/link';
++import { askPanda, captionFromPhoto, getPandaBrief, getPricingAndBadgeAdvisories, getMarketIntel, getUpcomingCalendar } from '@/app/actions/panda';
++import { useToast } from '@/components/admin/Toast';
++import type { MarketIntelResult, PandaSnapshot, PricingAdvisory, VisionCaptionResult } from '@/lib/panda/types';
++
++const SNOOZE_KEY = 'vc_panda_snooze_until';
++type Tab = 'chat' | 'tools';
++type Msg = { role: 'panda' | 'user'; text: string; href?: string };
++
++function PandaSvg({ className = 'h-9 w-9' }: { className?: string }) {
++  return (
++    <svg viewBox="0 0 64 64" className={className} aria-hidden="true">
++      <circle cx="16" cy="18" r="10" fill="#1A1A1A" />
++      <circle cx="48" cy="18" r="10" fill="#1A1A1A" />
++      <ellipse cx="32" cy="36" rx="24" ry="21" fill="#FFFFFF" stroke="#E5E7EB" strokeWidth="2" />
++      <ellipse cx="22" cy="34" rx="6" ry="7" transform="rotate(-12 22 34)" fill="#1A1A1A" />
++      <ellipse cx="42" cy="34" rx="6" ry="7" transform="rotate(12 42 34)" fill="#1A1A1A" />
++      <circle cx="23" cy="33" r="2.2" fill="#FFFFFF" />
++      <circle cx="41" cy="33" r="2.2" fill="#FFFFFF" />
++      <ellipse cx="32" cy="42" rx="4" ry="2.8" fill="#1A1A1A" />
++      <path d="M26 47q6 5 12 0" fill="none" stroke="#1A1A1A" strokeWidth="2.4" strokeLinecap="round" />
++      <circle cx="16" cy="43" r="3.5" fill="#9ACFFD" opacity="0.7" />
++      <circle cx="48" cy="43" r="3.5" fill="#9ACFFD" opacity="0.7" />
++    </svg>
++  );
++}
++
++export default function PandaWidget() {
++  const { showToast } = useToast();
++  const [open, setOpen] = useState(false);
++  const [tab, setTab] = useState<Tab>('chat');
++  const [snap, setSnap] = useState<PandaSnapshot | null>(null);
++  const [msgs, setMsgs] = useState<Msg[]>([]);
++  const [input, setInput] = useState('');
++  const [busy, setBusy] = useState(false);
++  const [listening, setListening] = useState(false);
++  const [ttsOn, setTtsOn] = useState(false);
++  const [bubbleDismissed, setBubbleDismissed] = useState(false);
++  const [snoozed, setSnoozed] = useState(false);
++  const [pricing, setPricing] = useState<PricingAdvisory[] | null>(null);
++  const [marketId, setMarketId] = useState('');
++  const [market, setMarket] = useState<MarketIntelResult | null>(null);
++  const [visionPid, setVisionPid] = useState('');
++  const [vision, setVision] = useState<VisionCaptionResult | null>(null);
++  const [calText, setCalText] = useState<string | null>(null);
++  const fileRef = useRef<HTMLInputElement>(null);
++
++  const speak = useCallback((text: string) => {
++    if (!ttsOn || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
++    try { window.speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(text); u.lang = 'bn-BD'; window.speechSynthesis.speak(u); } catch { /* ignore */ }
++  }, [ttsOn]);
++
++  const loadBrief = useCallback(async () => {
++    try {
++      const b = await getPandaBrief();
++      setSnap(b.snapshot);
++      setMsgs((cur) => (cur.length ? cur : [{ role: 'panda', text: b.greeting }]));
++    } catch { /* silent */ }
++  }, []);
++
++  useEffect(() => {
++    try { setSnoozed(Number(localStorage.getItem(SNOOZE_KEY) || 0) > Date.now()); } catch { /* ignore */ }
++    void loadBrief();
++  }, [loadBrief]);
++
++  async function send(text: string) {
++    const q = text.trim();
++    if (!q || busy) return;
++    setInput('');
++    setMsgs((m) => [...m, { role: 'user', text: q }]);
++    setBusy(true);
++    try {
++      const res = await askPanda(q);
++      setMsgs((m) => [...m, { role: 'panda', text: res.reply, href: res.href }]);
++      speak(res.reply);
++    } catch {
++      setMsgs((m) => [...m, { role: 'panda', text: 'স্যার, একটু হোঁচট খেলাম। আবার বলবেন?' }]);
++    } finally { setBusy(false); }
++  }
++
++  function startVoice() {
++    type SR = { lang: string; onresult: (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void; onend: () => void; onerror: () => void; start: () => void };
++    const w = window as unknown as { SpeechRecognition?: new () => SR; webkitSpeechRecognition?: new () => SR };
++    const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
++    if (!Ctor) { showToast('এই ব্রাউজারে বাংলা ভয়েস নেই — লিখে বলুন'); return; }
++    try {
++      const rec = new Ctor();
++      rec.lang = 'bn-BD';
++      setListening(true);
++      rec.onresult = (e) => { const txt = e.results[0]?.[0]?.transcript || ''; if (txt) void send(txt); };
++      rec.onend = () => setListening(false);
++      rec.onerror = () => setListening(false);
++      rec.start();
++    } catch { setListening(false); }
++  }
++
++  const alertCount = snap?.alerts.length || 0;
++  const snooze2h = () => { try { localStorage.setItem(SNOOZE_KEY, String(Date.now() + 2 * 3600_000)); } catch { /* ignore */ } setSnoozed(true); setBubbleDismissed(true); showToast('পান্ডা ২ ঘণ্টার জন্য চুপ থাকবে'); };
++
++  return (
++    <>
++      {!open && (
++        <div className="hide-when-modal fixed right-3 z-[44] flex flex-col items-end gap-2 md:bottom-5 md:right-5" style={{ bottom: 'calc(92px + env(safe-area-inset-bottom, 0px))' }}>
++          {!snoozed && !bubbleDismissed && snap && alertCount > 0 && (
++            <div className="flex max-w-[240px] items-start gap-2 rounded-2xl border border-white/90 bg-white px-3 py-2 shadow-sh2">
++              <button type="button" onClick={() => setOpen(true)} className="text-left font-body text-[11.5px] font-extrabold leading-snug text-ink">{snap.alerts[0].title}</button>
++              <button type="button" onClick={() => setBubbleDismissed(true)} aria-label="লুকান" className="shrink-0 text-muted">×</button>
++            </div>
++          )}
++          <button type="button" onClick={() => { setOpen(true); setSnoozed(false); }} aria-label="পান্ডা এজেন্ট খুলুন" className="relative flex h-12 w-12 items-center justify-center rounded-full border-2 border-brand-light/40 bg-white shadow-sh2 transition-transform duration-brand active:scale-95">
++            <PandaSvg className="h-9 w-9" />
++            {!snoozed && alertCount > 0 && <span className="absolute -right-0.5 -top-0.5 flex h-5 min-w-[20px] items-center justify-center rounded-full bg-danger px-1 font-body text-[10px] font-black text-white">{alertCount}</span>}
++          </button>
++        </div>
++      )}
++      {open && (
++        <div className="animate-soft-fade-in fixed inset-0 z-[60] flex items-end justify-center bg-ink/45 backdrop-blur-[3px] md:items-end md:justify-end md:p-5" onClick={(e) => e.target === e.currentTarget && setOpen(false)} role="dialog" aria-modal="true" aria-label="পান্ডা এজেন্ট">
++          <div className="animate-sheet-up flex max-h-[90dvh] w-full flex-col overflow-hidden rounded-t-[30px] bg-white shadow-[0_-12px_50px_rgba(26,26,26,0.22)] md:w-[400px] md:rounded-[28px] md:shadow-[0_24px_70px_rgba(26,26,26,0.28)]">
++            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-brand-light/20 bg-gradient-to-b from-brand-light/[0.12] to-white px-4 py-3">
++              <div className="flex items-center gap-2.5"><PandaSvg className="h-9 w-9" /><div><div className="font-body text-[15px] font-black text-ink">পান্ডা</div><div className="font-body text-[10.5px] font-semibold text-muted">শুধু পরামর্শ ও খবর — দাম/স্টক বদলায় না</div></div></div>
++              <div className="flex items-center gap-1.5">
++                <button type="button" onClick={() => setTtsOn((v) => !v)} aria-label="কণ্ঠে শোনান" className={`flex h-9 w-9 items-center justify-center rounded-full text-[11px] font-black ${ttsOn ? 'bg-brand-light text-white' : 'bg-surface-muted text-muted'}`}>{ttsOn ? 'ON' : 'OFF'}</button>
++                <button type="button" onClick={snooze2h} className="h-9 rounded-full bg-surface-muted px-2.5 font-body text-[11px] font-extrabold text-muted">চুপ</button>
++                <button type="button" onClick={() => setOpen(false)} aria-label="বন্ধ করুন" className="flex h-9 w-9 items-center justify-center rounded-full bg-white text-ink shadow-sh1">×</button>
++              </div>
++            </div>
++            <div className="flex shrink-0 gap-1 border-b border-border-base/60 p-2">
++              <button type="button" onClick={() => setTab('chat')} className={`h-10 flex-1 rounded-full font-body text-[12.5px] font-extrabold ${tab === 'chat' ? 'bg-brand-light text-white' : 'bg-surface-muted text-muted'}`}>কথা ও খবর</button>
++              <button type="button" onClick={() => setTab('tools')} className={`h-10 flex-1 rounded-full font-body text-[12.5px] font-extrabold ${tab === 'tools' ? 'bg-brand-light text-white' : 'bg-surface-muted text-muted'}`}>টুলস ও পরামর্শ</button>
++            </div>
++            <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-contain p-4">
++              {tab === 'chat' ? (
++                <>
++                  {snap && snap.alerts.length > 0 && <div className="flex flex-wrap gap-1.5">{snap.alerts.slice(0, 5).map((a) => <Link key={a.id} href={a.href} onClick={() => setOpen(false)} className={`rounded-full px-2.5 py-1 font-body text-[11px] font-extrabold ${a.level === 'red' ? 'bg-red-50 text-danger' : a.level === 'amber' ? 'bg-amber-50 text-[#92400E]' : 'bg-brand-light/10 text-[#0F6FC6]'}`}>{a.title}</Link>)}</div>}
++                  {msgs.map((m, i) => <div key={i} className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}><div className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 font-body text-[13px] font-medium leading-relaxed ${m.role === 'user' ? 'bg-brand-light text-white' : 'bg-surface-muted text-ink'}`}>{m.text}</div>{m.href && <Link href={m.href} onClick={() => setOpen(false)} className="mt-1 font-body text-[11px] font-extrabold text-[#0F6FC6] underline">পেজে যান →</Link>}</div>)}
++                </>
++              ) : (
++                <div className="space-y-3">
++                  <div className="rounded-2xl border border-border-base/80 p-3 space-y-2">
++                    <div className="font-body text-[12.5px] font-black text-ink">ছবি → ক্যাপশন (Vision)</div>
++                    <input value={visionPid} onChange={(e) => setVisionPid(e.target.value)} placeholder="প্রোডাক্ট ID (ঐচ্ছিক)" inputMode="numeric" className="h-10 w-full rounded-full border border-border-base px-3 font-body text-[12.5px]" />
++                    <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={async (e) => { const f = e.target.files?.[0]; e.target.value = ''; if (!f) return; setBusy(true); const fd = new FormData(); fd.set('file', f); if (visionPid) fd.set('productId', visionPid); try { setVision(await captionFromPhoto(fd)); } finally { setBusy(false); } }} />
++                    <button type="button" disabled={busy} onClick={() => fileRef.current?.click()} className="h-11 w-full rounded-full bg-brand-light font-body text-[12.5px] font-black text-white">{busy ? 'বিশ্লেষণ হচ্ছে…' : 'ছবি বেছে ক্যাপশন নিন'}</button>
++                    {vision && <div className="space-y-1.5 rounded-xl bg-surface-muted p-2.5 font-body text-[11.5px]"><div className="font-extrabold text-ink">{vision.topic || vision.detectedItem}</div><pre className="whitespace-pre-wrap font-body text-[11.5px]">{vision.captions.facebook}</pre>{vision.notes.map((n, i) => <div key={i} className="font-bold text-[#92400E]">{n.text}</div>)}</div>}
++                  </div>
++                  <div className="flex flex-wrap gap-2">
++                    <button type="button" disabled={busy} onClick={async () => { setBusy(true); try { setPricing(await getPricingAndBadgeAdvisories()); } finally { setBusy(false); } }} className="h-11 flex-1 rounded-full border border-brand-light/40 bg-brand-light/10 px-3 font-body text-[12px] font-extrabold text-ink">দাম ও ব্যাজ পরামর্শ</button>
++                    <button type="button" disabled={busy} onClick={async () => { setBusy(true); try { const c = await getUpcomingCalendar(); setCalText(`${c.season.season} (${c.season.categories.join(', ')}) · ` + c.events.map((e) => `${e.event.name} (${e.daysAway === 0 ? 'আজ' : `${e.daysAway} দিন`})`).join(', ')); } finally { setBusy(false); } }} className="h-11 flex-1 rounded-full border border-brand-light/40 bg-brand-light/10 px-3 font-body text-[12px] font-extrabold text-ink">ইভেন্ট ও শুক্রবার</button>
++                  </div>
++                  {calText && <div className="rounded-xl bg-brand-light/10 p-3 font-body text-[12px] font-semibold text-ink">{calText}</div>}
++                  {pricing && <div className="space-y-1.5">{pricing.slice(0, 8).map((p) => <div key={p.productId} className="rounded-xl border border-border-base/70 p-2.5 font-body text-[11.5px]"><div className="font-extrabold text-ink">#{p.productId} {p.name} (৳{p.price})</div><div className="text-muted">{p.flags.join(' · ')} — {p.suggestion}</div></div>)}</div>}
++                  <div className="rounded-2xl border border-border-base/80 p-3 space-y-2">
++                    <div className="font-body text-[12.5px] font-black text-ink">বাজারদর ও রিভিউ চেক</div>
++                    <div className="flex gap-1.5"><input value={marketId} onChange={(e) => setMarketId(e.target.value)} placeholder="প্রোডাক্ট ID" inputMode="numeric" className="h-10 min-w-0 flex-1 rounded-full border border-border-base px-3 font-body text-[12.5px]" /><button type="button" disabled={busy || !marketId} onClick={async () => { setBusy(true); try { setMarket(await getMarketIntel(Number(marketId))); } finally { setBusy(false); } }} className="h-10 rounded-full bg-brand-light px-4 font-body text-[12px] font-black text-white">খুঁজুন</button></div>
++                    {market && <div className="space-y-1 rounded-xl bg-surface-muted p-2.5 font-body text-[11.5px]"><div className="font-bold text-ink">{market.summary}</div>{market.prices.map((pr, i) => <a key={i} href={pr.url} target="_blank" rel="noopener noreferrer" className="block text-[#0F6FC6] underline">{pr.shop}: ৳{pr.priceBdt} ({pr.dateNote})</a>)}{market.auditNotes.map((n, i) => <div key={i} className="text-danger">{n}</div>)}</div>}
++                  </div>
++                </div>
++              )}
++            </div>
++            {tab === 'chat' && (
++              <div className="flex shrink-0 items-center gap-2 border-t border-border-base/60 px-3 pt-2.5" style={{ paddingBottom: 'calc(14px + env(safe-area-inset-bottom, 0px))' }}>
++                <button type="button" onClick={startVoice} aria-label="বাংলায় বলুন" className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${listening ? 'bg-danger text-white' : 'bg-brand-light/15 text-[#0F6FC6]'}`}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" className="h-5 w-5"><rect x="9" y="2" width="6" height="12" rx="3" /><path d="M5 10a7 7 0 0 0 14 0M12 17v5" /></svg></button>
++                <input value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void send(input)} placeholder="পান্ডাকে জিজ্ঞেস করুন..." className="h-11 min-w-0 flex-1 rounded-full border border-border-base bg-surface-muted/50 px-4 font-body text-[13px]" />
++                <button type="button" disabled={busy || !input.trim()} onClick={() => void send(input)} className="h-11 shrink-0 rounded-full bg-brand-light px-4 font-body text-[12.5px] font-black text-white disabled:opacity-50">পাঠান</button>
++              </div>
++            )}
++          </div>
++        </div>
++      )}
++    </>
++  );
++}
+diff --git a/app/(admin)/layout.tsx b/app/(admin)/layout.tsx
+--- a/app/(admin)/layout.tsx
++++ b/app/(admin)/layout.tsx
+@@ -5,3 +5,4 @@ import { OrdersRealtimeProvider } from '@/components/admin/OrdersRealtimeProvide
+ import CatalogSyncBanner from '@/components/admin/CatalogSyncBanner';
+ import AdminSwrConfig from '@/components/admin/AdminSwrConfig';
++import PandaWidget from '@/components/panda/PandaWidget';
+ 
+@@ -26,4 +27,5 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
+           </main>
+         </div>
++        <PandaWidget />
+       </OrdersRealtimeProvider>
+       </AdminSwrConfig>
+diff --git a/app/actions/auth.ts b/app/actions/auth.ts
+--- a/app/actions/auth.ts
++++ b/app/actions/auth.ts
+@@ -5,3 +5,3 @@ import { headers } from 'next/headers';
+ import { after } from 'next/server';
+-import { createClient } from '@/lib/supabase/server';
++import { createClient, createServiceRoleClient } from '@/lib/supabase/server';
+ import { getClientIp, slidingWindowLimit } from '@/lib/limiter';
+@@ -75,6 +75,11 @@ export async function login(email: string, password: string, turnstileToken: str
+   const userAgent = hdrs.get('user-agent') || '';
+   const adminEmail = data.user.email;
+   after(async () => {
++    try {
++      await createServiceRoleClient().from('admin_login_events').insert({ email: adminEmail, ip, user_agent: userAgent });
++    } catch {
++      // টেবিল এখনো তৈরি না হলে লগইন বা টেলিগ্রাম এলার্ট আটকাবে না
++    }
+     await sendAdminLoginAlert({ ip, userAgent, email: adminEmail });
+   });
