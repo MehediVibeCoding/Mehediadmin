@@ -798,7 +798,7 @@ export function smartParse(raw: string, categories: CategoryOption[] = []): Pars
   const stock = parseInt(stockRaw) || 0;
 
   let cat = 'rgb';
-  if (/smartwatch|ঘড়ি|watch/i.test(raw)) cat = 'smartwatch';
+  if (/smartwatch|ঘড়ি|watch/i.test(raw)) cat = 'accessories';
   else if (/power.?bank|পাওয়ার ব্যাংক/i.test(raw)) cat = 'powerbank';
   else if (/tws|earbuds|earphone|ইয়ারবাড/i.test(raw)) cat = 'tws';
   else if (/headphone|headset|হেডফোন/i.test(raw)) cat = 'headphone';

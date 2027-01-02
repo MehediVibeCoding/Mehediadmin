@@ -230,18 +230,17 @@ export function parseUddoogDescription(html: string): UddoogContent {
 // ─────────── নাম দেখে ক্যাটাগরি ───────────
 // ক্রম গুরুত্বপূর্ণ: নির্দিষ্টটা আগে (যেমন "Table Lamp ... Bluetooth Speaker" নয়, আগে স্পিকার/হিউমিডিফায়ার)
 const CATEGORY_RULES: [string, RegExp][] = [
+  ['powerstrip', /power (strip|socket)|lamp holder|smart switch/i],
   ['crystalball', /crystal ball/i],
   ['waterbottle', /water bottle/i],
   ['humidifier', /humidifier|diffuser|essential oil/i],
   ['projector', /projector/i],
   ['tws', /^(?!.*(usb-c|wired)).*(\btws\b|earbuds?\b)/i],
-  ['neckband', /neckband/i],
   ['headphone', /headphones?|headset|earphones?|in-ear|earbuds?/i],
   ['btspeaker', /speaker/i],
   ['wifiups', /\bups\b/i],
   ['powerbank', /power ?bank/i],
   ['gimbal', /gimbal/i],
-  ['hairdryer', /hair ?dryer/i],
   ['alarmclock', /clock/i],
   ['fan', /\bfan\b|air cooler/i],
   ['keyboard', /keyboard/i],
@@ -250,12 +249,17 @@ const CATEGORY_RULES: [string, RegExp][] = [
   ['lamp', /\blamp\b/i],
   ['light', /^(?!.*massage).*(\blights?\b|flashlight|torch|lantern)/i],
   ['kitchenaccessories', /kettle|juicer|mixer|beater|knife|stove/i],
-  ['powerstrip', /power (strip|socket)/i],
-  ['usbhub', /\bhub\b|multi-port usb/i],
+  ['hairdryer', /hair ?dryer|trimmer|clipper|toothbrush|massage gun|manicure|ears? cleaning/i],
+  ['mobilegear', /^(?!.*gimbal).*(tripod|phone (stand|holder|cooler|case)|vacuum phone holder|selfie monitor)/i],
+  ['microphone', /^(?!.*(earphone|headphone|headset|speaker)).*(microphone|boom arm)/i],
+  ['tracker', /air ?tag|mi ?tag|li ?tag|\bitag\b|smart (location )?(tracker|finder)|item finder/i],
+  ['battery', /^(?!.*(\bups\b|spray)).*(coin cell|\baaa? 1\.5v|lifepo4 lithium battery)/i],
+  ['usbhub', /\bhub\b|multi-port usb|nano usb adapter|router stand|memory card|tf card/i],
   ['cable', /cable|charger|adapter/i],
   ['toys', /\btoys?\b|drone|gaming console|inflatable/i],
-  ['unique-tools', /drill|tool|tester|spray|scale|printer/i],
-  ['accessories', /tripod|stand|holder|microphone|webcam|camera|tracker|airtag|itag|mitag|watch|case/i],
+  ['unique-tools', /drill|tool|tester|spray|scale|printer|wrench|lighter/i],
+  ['camera', /camera|webcam|siren alarm/i],
+  ['accessories', /stand|holder|watch|case/i],
 ];
 
 export function guessCategory(name: string, available: string[]): string | null {

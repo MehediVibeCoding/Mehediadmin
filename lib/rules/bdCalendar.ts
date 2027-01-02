@@ -14,19 +14,19 @@ export interface BdEvent {
 }
 
 export const FIXED_BD_EVENTS: BdEvent[] = [
-  { id: 'new_year', name: 'হ্যাপি নিউ ইয়ার', kind: 'fixed', month: 1, day: 1, leadDays: 6, suggestedCategories: ['rgb', 'lamp', 'unique'], promptHint: 'রুম মেকওভার ও নতুন বছরের গিফট' },
-  { id: 'falgun_valentine', name: 'পহেলা ফাল্গুন ও ভ্যালেন্টাইন', kind: 'fixed', month: 2, day: 14, leadDays: 7, suggestedCategories: ['crystalball', 'acrylic', 'lamp'], promptHint: 'প্রিয়জনের জন্য গিফট আইডিয়া' },
+  { id: 'new_year', name: 'হ্যাপি নিউ ইয়ার', kind: 'fixed', month: 1, day: 1, leadDays: 6, suggestedCategories: ['rgb', 'lamp', 'crystalball'], promptHint: 'রুম মেকওভার ও নতুন বছরের গিফট' },
+  { id: 'falgun_valentine', name: 'পহেলা ফাল্গুন ও ভ্যালেন্টাইন', kind: 'fixed', month: 2, day: 14, leadDays: 7, suggestedCategories: ['crystalball', 'lamp', 'rgb'], promptHint: 'প্রিয়জনের জন্য গিফট আইডিয়া' },
   { id: 'ekushey', name: '২১ ফেব্রুয়ারি (ভাষা দিবস)', kind: 'fixed', month: 2, day: 21, leadDays: 3, suggestedCategories: [], promptHint: 'শ্রদ্ধাঞ্জলি — কোনো বিক্রির চাপ নয়' },
   { id: 'independence', name: '২৬ মার্চ (স্বাধীনতা দিবস)', kind: 'fixed', month: 3, day: 26, leadDays: 3, suggestedCategories: [], promptHint: 'শুভেচ্ছা ও হালকা ডেকর পোস্ট' },
-  { id: 'boishakh', name: 'পহেলা বৈশাখ', kind: 'fixed', month: 4, day: 14, leadDays: 7, suggestedCategories: ['unique', 'lamp', 'waterbottle'], promptHint: 'নববর্ষের উপহার ও ঘর সাজানো' },
+  { id: 'boishakh', name: 'পহেলা বৈশাখ', kind: 'fixed', month: 4, day: 14, leadDays: 7, suggestedCategories: ['crystalball', 'lamp', 'waterbottle'], promptHint: 'নববর্ষের উপহার ও ঘর সাজানো' },
   { id: 'eleven_eleven', name: '১১.১১ সেল', kind: 'fixed', month: 11, day: 11, leadDays: 7, suggestedCategories: ['tws', 'powerbank', 'rgb'], promptHint: 'বড় ছাড়ের ক্যাম্পেইন ও হট প্রোডাক্ট' },
-  { id: 'twelve_twelve', name: '১২.১২ সেল', kind: 'fixed', month: 12, day: 12, leadDays: 7, suggestedCategories: ['tws', 'powerbank', 'smartwatch'], promptHint: 'বছর-শেষের ফ্ল্যাশ অফার' },
+  { id: 'twelve_twelve', name: '১২.১২ সেল', kind: 'fixed', month: 12, day: 12, leadDays: 7, suggestedCategories: ['tws', 'powerbank', 'headphone'], promptHint: 'বছর-শেষের ফ্ল্যাশ অফার' },
   { id: 'victory', name: '১৬ ডিসেম্বর (বিজয় দিবস)', kind: 'fixed', month: 12, day: 16, leadDays: 3, suggestedCategories: [], promptHint: 'শ্রদ্ধা ও শুভেচ্ছা — অতিরঞ্জিত বিক্রি নয়' },
 ];
 
 export const LUNAR_BD_EVENTS: BdEvent[] = [
   { id: 'ramadan', name: 'পবিত্র রমজান', kind: 'lunar', leadDays: 10, suggestedCategories: ['lamp', 'kitchenaccessories', 'waterbottle'], promptHint: 'ইফতার-সেহরি ও ঘরোয়া ব্যবহারের গ্যাজেট', needsWebDateCheck: true },
-  { id: 'eid_fitr', name: 'ঈদুল ফিতর', kind: 'lunar', leadDays: 12, suggestedCategories: ['tws', 'smartwatch', 'rgb', 'crystalball'], promptHint: 'ঈদ গিফট ও উৎসবের সাজ', needsWebDateCheck: true },
+  { id: 'eid_fitr', name: 'ঈদুল ফিতর', kind: 'lunar', leadDays: 12, suggestedCategories: ['tws', 'headphone', 'rgb', 'crystalball'], promptHint: 'ঈদ গিফট ও উৎসবের সাজ', needsWebDateCheck: true },
   { id: 'eid_adha', name: 'ঈদুল আজহা', kind: 'lunar', leadDays: 10, suggestedCategories: ['kitchenaccessories', 'fan', 'powerbank'], promptHint: 'পরিবার ও ঘরের দরকারি গ্যাজেট', needsWebDateCheck: true },
 ];
 
@@ -76,8 +76,8 @@ export function getCurrentSeasonFocus(nowMs = Date.now()): { season: string; cat
   const m = dhakaParts(nowMs).month;
   if (m >= 3 && m <= 6) return { season: 'গ্রীষ্মকাল', categories: ['fan', 'waterbottle', 'powerbank'] };
   if (m >= 7 && m <= 9) return { season: 'বর্ষাকাল', categories: ['humidifier', 'wifiups', 'powerbank', 'light'] };
-  if (m >= 11 || m <= 2) return { season: 'শীতকাল', categories: ['rgb', 'lamp', 'acrylic', 'crystalball'] };
-  return { season: 'শরৎ-হেমন্ত', categories: ['tws', 'smartwatch', 'unique'] };
+  if (m >= 11 || m <= 2) return { season: 'শীতকাল', categories: ['rgb', 'lamp', 'crystalball'] };
+  return { season: 'শরৎ-হেমন্ত', categories: ['tws', 'headphone', 'unique-tools'] };
 }
 
 /** উৎসব বা শুক্রবার-ধাঁচের পোস্ট দিন পার হয়ে গেলে আর কখনো ছাড়া যাবে না */
